@@ -32,7 +32,7 @@ public partial class Plugin
             });
             if (ctor == null) return;
 
-            Action<string[]> action = _ => ConfigWindow.Toggle();
+            Action<string[]> action = _ => ModSettingsLauncher.OpenModSettings();
             var parms = ctor.GetParameters();
             var args = new object?[parms.Length];
             args[0] = "lootconfig";
@@ -53,7 +53,6 @@ public partial class Plugin
 
     public partial void DisposeProjectSpecific()
     {
-        ConfigWindow.Dispose();
         StatusOverlay.Dispose();
     }
 }

@@ -16,7 +16,16 @@ public partial class Plugin : IBarotraumaPlugin
 
     public void Init()
     {
-        ModConfig.Load();
+        ISettingsService? settingsService = null;
+        try
+        {
+            settingsService = PluginServiceProvider.GetService<ISettingsService>();
+        }
+        catch (Exception ex)
+        {
+            DebugConsole.NewMessage($"[LootNearbyMonsters] ISettingsService unavailable: {ex.Message}", Color.Orange);
+        }
+        ModConfig.Initialize(settingsService);
 
         _harmony = new Harmony("com.wezoetienne.lootnearbymonsters");
         _harmony.PatchAll(typeof(Plugin).Assembly);
@@ -34,6 +43,7 @@ public partial class Plugin : IBarotraumaPlugin
         _harmony?.UnpatchSelf();
         _harmony = null;
         BotStatusTracker.Clear();
+        ModConfig.ResetServiceReferences();
         DebugConsole.NewMessage("[LootNearbyMonsters] Plugin unloaded", Color.Red);
     }
 

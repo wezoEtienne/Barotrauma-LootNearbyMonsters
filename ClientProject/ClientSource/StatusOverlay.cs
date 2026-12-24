@@ -9,12 +9,14 @@ public static class StatusOverlay
 {
     private static GUIFrame? _panel;
     private static GUILayoutGroup? _rowsContainer;
+    private static GUITextBlock? _headerTitle;
     private static double _lastRefreshTime = -1;
 
     public static void Dispose()
     {
         _panel = null;
         _rowsContainer = null;
+        _headerTitle = null;
     }
 
     public static void AddToGUIUpdateList()
@@ -64,7 +66,7 @@ public static class StatusOverlay
             Stretch = true
         };
 
-        new GUITextBlock(
+        _headerTitle = new GUITextBlock(
             new RectTransform(new Vector2(0.76f, 1f), headerRow.RectTransform),
             $"Loot Nearby Monsters ({ModConfig.Instance.LootRangeMeters:0}m)",
             textColor: Color.LightSteelBlue,
@@ -78,7 +80,7 @@ public static class StatusOverlay
         {
             OnClicked = (_, _) =>
             {
-                ConfigWindow.Toggle();
+                ModSettingsLauncher.OpenModSettings();
                 return true;
             }
         };
@@ -94,6 +96,11 @@ public static class StatusOverlay
     private static void RebuildRows(IReadOnlyList<BotStatusEntry> entries)
     {
         if (_panel == null || _rowsContainer == null) return;
+
+        if (_headerTitle != null)
+        {
+            _headerTitle.Text = $"Loot Nearby Monsters ({ModConfig.Instance.LootRangeMeters:0}m)";
+        }
 
         _rowsContainer.ClearChildren();
 

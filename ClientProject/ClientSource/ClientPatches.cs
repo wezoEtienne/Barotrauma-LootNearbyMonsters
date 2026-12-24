@@ -1,7 +1,6 @@
 using System;
 using Barotrauma;
 using HarmonyLib;
-using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 
 namespace LootNearbyMonsters;
@@ -31,7 +30,6 @@ public static class ClientPatches
     public static void GameScreenAddToGUIUpdateListPostfix()
     {
         StatusOverlay.AddToGUIUpdateList();
-        ConfigWindow.AddToGUIUpdateList();
     }
 
     [HarmonyPatch(typeof(GameScreen), nameof(GameScreen.Update))]
@@ -40,9 +38,8 @@ public static class ClientPatches
     {
         if (PlayerInput.KeyHit(GetConfiguredHotkey()) && !IsDebugConsoleOpen() && GUI.KeyboardDispatcher.Subscriber == null)
         {
-            ConfigWindow.Toggle();
+            ModSettingsLauncher.OpenModSettings();
         }
-        ConfigWindow.Update(deltaTime);
     }
 
     private static bool IsDebugConsoleOpen()
@@ -56,42 +53,6 @@ public static class ClientPatches
         catch
         {
             return false;
-        }
-    }
-
-    [HarmonyPatch(typeof(GUI), nameof(GUI.TogglePauseMenu), new Type[0])]
-    [HarmonyPostfix]
-    public static void TogglePauseMenuPostfix()
-    {
-        if (!GUI.PauseMenuOpen || GUI.PauseMenu == null) return;
-
-        try
-        {
-            // Find the inner layout group inside the pause menu
-            var layout = GUI.PauseMenu.FindChild(c => c is GUILayoutGroup, recursive: true) as GUILayoutGroup;
-            if (layout == null) return;
-
-            const string buttonTag = "LootNearbyMonsters_ConfigButton";
-            if (layout.FindChild(buttonTag) != null) return;
-
-            var btn = new GUIButton(
-                new RectTransform(new Vector2(1f, 0.1f), layout.RectTransform, Anchor.Center),
-                "Loot Monsters Config")
-            {
-                UserData = buttonTag,
-                OnClicked = (_, _) =>
-                {
-                    GUI.TogglePauseMenu();
-                    ConfigWindow.Open();
-                    return true;
-                }
-            };
-            layout.Recalculate();
-            _ = btn;
-        }
-        catch (Exception ex)
-        {
-            Plugin.DebugConsole.NewMessage($"[LootNearbyMonsters] Pause menu button error: {ex.Message}", Color.Orange);
         }
     }
 }
