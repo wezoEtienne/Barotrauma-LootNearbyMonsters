@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<Orders>
+  <Order name="Loot Nearby Monsters"
+         identifier="lootnearbymonsters"
+         assignmentpriority="90"
+         category="movement"
+         mustmanuallyassign="true"
+         autodismiss="false"
+         canbegeneralized="false">
+    <Sprite name="Command_LootNearbyMonsters" texture="Content/UI/CommandUIAtlas.png" sourcerect="512,0,128,128" />
+  </Order>
+</Orders>

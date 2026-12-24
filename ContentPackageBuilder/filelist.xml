@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <ContentPackage name="%ModName%">
   <PluginInfo file="%ModDir%/PluginInfo.xml" />
+  <Orders file="%ModDir%/Content/Orders.xml" />
+  <Text file="%ModDir%/Content/Texts/English.xml" />
 </ContentPackage>

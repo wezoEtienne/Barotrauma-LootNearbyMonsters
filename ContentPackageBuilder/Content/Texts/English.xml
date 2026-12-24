@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<infotexts language="English" nowhitespace="false" translatedname="English">
+  <ordername.lootnearbymonsters>Loot Nearby Monsters</ordername.lootnearbymonsters>
+  <orderdescription.lootnearbymonsters>Equip diving gear, go outside and inside the sub to loot all dead monsters within the configured range, then return and store everything.</orderdescription.lootnearbymonsters>
+  <orderdialog.lootnearbymonsters>On it! Preparing to loot nearby monsters.</orderdialog.lootnearbymonsters>
+  <orderdialogself.lootnearbymonsters>Preparing to loot nearby monsters.</orderdialogself.lootnearbymonsters>
+</infotexts>
