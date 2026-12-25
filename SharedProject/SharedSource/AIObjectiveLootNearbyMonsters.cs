@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using Barotrauma;
 using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
@@ -29,6 +30,9 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     private const float StoreDistanceDisplay = 150f;
     private const float MaxStuckBeforeSkipSeconds = 12f;
     private const float MaxOutsideTravelSeconds = 120f;
+    private const float MaxWreckTravelSeconds = 300f;
+    private const int MaxFailuresPerWreck = 4;
+    private const float DepthRefreshSeconds = 1f;
     private const float ProgressDistanceDisplay = 40f;
     private const float FailedWaypointRadiusDisplay = 400f;
     private const int MaxTravelFailures = 4;
@@ -38,17 +42,31 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     private const string KeptInInventory = "my inventory (couldn't store it)";
     private const int DesiredSpareOxygenTanks = 1;
     private const int DesiredSpareBatteries = 1;
+    private const int MinFreeSlotsForSpare = 2; // Leave room for loot
+    private const int MaxTripsWithoutLoot = 2;
 
     private readonly HashSet<Entity> _ignoredTargets = new();
     private readonly HashSet<Item> _lootedItems = new();
+    private readonly HashSet<Submarine> _ignoredWrecks = new();
+    private int _wreckFailures;
+    private AITarget? _wreckAiTarget;
+    private float _requiredDepth;
+    private double _requiredDepthTime = double.MinValue;
     private readonly HashSet<Item> _unreachableGear = new();
     private readonly HashSet<Item> _failedToStoreItems = new();
+    // Belongings put away to make room. Kept per character rather than per order, so that if an order
+    // is cancelled the next one still gives them back.
+    private static readonly ConditionalWeakTable<Character, List<Item>> StowedBelongings = new();
+    private List<Item> Stowed => StowedBelongings.GetOrCreateValue(character);
     private readonly Dictionary<string, List<string>> _storedSummary = new(StringComparer.OrdinalIgnoreCase);
 
     private BotLootState _state = BotLootState.Scanning;
     private Entity? _currentTarget;
     private Item? _currentGearTarget;
     private int _failedSuits;
+    private int _lootStoredThisTrip;
+    private int _tripsWithoutLoot;
+    private string _abortReason = "";
     private GearStep _gearStep = GearStep.Suit;
     private StoreStep _storeStep = StoreStep.Loot;
     private Item? _itemToStore;
@@ -87,6 +105,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
     private enum GearStep
     {
+        StowBelongings,
         Suit,
         SuitOxygen,
         SpareOxygen,
@@ -105,6 +124,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         SpareOxygen,
         Scooter,
         Suit,
+        Belongings,
         Done
     }
 
@@ -112,13 +132,15 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         Character character,
         AIObjectiveManager objectiveManager,
         float priorityModifier = 1f,
-        Identifier option = default)
+        Identifier option = default,
+        Identifier? orderIdentifier = null)
         : base(character, objectiveManager, priorityModifier, option)
     {
+        Identifier = orderIdentifier ?? Plugin.OrderIdentifier;
         // An unreachable target must not reset the whole order: failed go-tos are handled in the state updates.
         AbandonWhenCannotCompleteSubObjectives = false;
         _lastHealth = character.Health;
-        BotStatusTracker.UpdateStatus(character, BotLootState.Scanning, "Scanning for nearby dead monsters...", speak: false);
+        BotStatusTracker.UpdateStatus(character, BotLootState.Scanning, "Scanning for loot...", speak: false);
     }
 
     public void NotifyAttacked(Character? attacker)
@@ -202,7 +224,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         {
             _scanTimer = 1.0f;
             var entry = BotStatusTracker.GetOrCreate(character);
-            entry.MonstersRemaining = MonsterLootHelper.FindLootTargetsInRange(mainSub, ModConfig.Instance.LootRangeMeters, _ignoredTargets, character).Count;
+            entry.MonstersRemaining = FindTargets(mainSub).Count;
         }
 
         switch (_state)
@@ -284,12 +306,49 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             return;
         }
 
-        float requiredDepth = EquipmentHelper.GetRequiredDepthForTarget(character, mainSub, ModConfig.Instance.LootRangeMeters);
+        if (Timing.TotalTime - _requiredDepthTime > DepthRefreshSeconds)
+        {
+            _requiredDepthTime = Timing.TotalTime;
+            _requiredDepth = EquipmentHelper.GetRequiredDepthForTarget(character, mainSub, ModConfig.Instance.LootRangeMeters, FindTargets(mainSub));
+        }
+        float requiredDepth = _requiredDepth;
         var equippedSuit = EquipmentHelper.GetEquippedDivingSuit(character);
         var ownedScooter = EquipmentHelper.GetOwnedScooter(character);
 
         switch (_gearStep)
         {
+            case GearStep.StowBelongings:
+            {
+                var item = EquipmentHelper.GetUnnecessaryItems(character).FirstOrDefault(i => !_failedToStoreItems.Contains(i));
+                if (item == null)
+                {
+                    ClearActiveStoreTarget();
+                    SetGearStep(GearStep.Suit);
+                    return;
+                }
+
+                var container = StoreTargetOr(item, () => StorageHelper.FindGeneralStorageContainer(character, item, mainSub, nearest: true));
+                if (container == null)
+                {
+                    _failedToStoreItems.Add(item);
+                    return;
+                }
+                if (WalkAndStore(item, container, deltaTime) && item.ParentInventory == container.Inventory)
+                {
+                    if (_lootedItems.Remove(item))
+                    {
+                        // Looted inside the sub before heading out
+                        _lootStoredThisTrip++;
+                        RecordStoredLoot(StorageHelper.GetStorageLocation(container).Format(), item.Name);
+                    }
+                    else
+                    {
+                        Stowed.Add(item);
+                    }
+                }
+                break;
+            }
+
             case GearStep.Suit:
             {
                 if (EquipmentHelper.IsSuitSuitableForDepth(equippedSuit, requiredDepth, character))
@@ -302,7 +361,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 if (bestSuit == null || _failedSuits >= MaxFailedSuits)
                 {
                     BotStatusTracker.UpdateStatus(character, BotLootState.Preparing, "No suitable diving suit found for this depth!", speak: true, urgent: true);
-                    FinishAndDismiss("Aborting: cannot find a suitable diving suit for current depth.");
+                    AbortPreparing("Aborting: cannot find a suitable diving suit for current depth.");
                     return;
                 }
 
@@ -344,8 +403,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 var exclude = new HashSet<Item>(_unreachableGear);
                 if (suitTank != null) exclude.Add(suitTank);
                 var bestTank = CurrentGearTargetOr(() =>
-                    EquipmentHelper.FindBestOxygenTank(character, minConditionPercent: 75f, exclude)
-                    ?? EquipmentHelper.FindBestOxygenTank(character, minConditionPercent: 40f, exclude));
+                    EquipmentHelper.FindFresher(suitTank, min => min >= 40f ? EquipmentHelper.FindBestOxygenTank(character, min, exclude) : null));
 
                 if (bestTank == null)
                 {
@@ -355,7 +413,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                         SetGearStep(GearStep.SpareOxygen);
                         return;
                     }
-                    FinishAndDismiss("Aborting: cannot find enough oxygen tanks.");
+                    AbortPreparing("Aborting: cannot find enough oxygen tanks.");
                     return;
                 }
 
@@ -378,7 +436,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             case GearStep.SpareOxygen:
             {
                 var spares = EquipmentHelper.GetSpareOxygenTanks(character, equippedSuit);
-                if (spares.Count >= DesiredSpareOxygenTanks || !MonsterLootHelper.HasFreeInventorySlot(character))
+                if (spares.Count >= DesiredSpareOxygenTanks || MonsterLootHelper.CountFreeSlots(character) < MinFreeSlotsForSpare)
                 {
                     SetGearStep(GearStep.Scooter);
                     return;
@@ -487,7 +545,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
             case GearStep.SpareBattery:
             {
-                if (ownedScooter == null || !MonsterLootHelper.HasFreeInventorySlot(character))
+                if (ownedScooter == null || MonsterLootHelper.CountFreeSlots(character) < MinFreeSlotsForSpare)
                 {
                     SetGearStep(GearStep.Done);
                     return;
@@ -681,12 +739,12 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     /// <summary>
     /// The reachable waypoint outside the sub that is closest to the target, so that the exit path also leads around the sub.
     /// </summary>
-    private WayPoint? FindOutboundWaypoint(Submarine mainSub, Vector2 targetWorldPos)
+    private WayPoint? FindOutboundWaypoint(Submarine sub, Vector2 targetWorldPos)
     {
-        var friendlySubs = mainSub.GetConnectedSubs();
+        var connectedSubs = sub.GetConnectedSubs();
         return WayPoint.WayPointList
             .Where(wp => !wp.Removed && wp.CurrentHull == null && (wp.SpawnType & SpawnType.Path) != 0 &&
-                         wp.Submarine != null && friendlySubs.Contains(wp.Submarine) &&
+                         wp.Submarine != null && connectedSubs.Contains(wp.Submarine) &&
                          wp.linkedTo.Any(e => e is WayPoint linked && !wp.ObstructedConnections.Contains(linked)) &&
                          !_failedOutboundWaypoints.Any(failed => Vector2.Distance(failed.WorldPosition, wp.WorldPosition) < FailedWaypointRadiusDisplay))
             .OrderBy(wp => Vector2.DistanceSquared(targetWorldPos, wp.WorldPosition))
@@ -696,19 +754,39 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     // ------------------------------------------------------------------
     // 2. SCANNING FOR MONSTERS
     // ------------------------------------------------------------------
+    private bool LootsWrecks => Identifier == Plugin.WreckOrderIdentifier;
+
+    private List<Entity> FindTargets(Submarine? mainSub)
+    {
+        float range = ModConfig.Instance.LootRangeMeters;
+        if (!LootsWrecks) return MonsterLootHelper.FindLootTargetsInRange(mainSub, range, _ignoredTargets, character);
+
+        var wrecks = MonsterLootHelper.FindWrecksInRange(mainSub, range).Where(w => !_ignoredWrecks.Contains(w)).ToList();
+        return MonsterLootHelper.FindWreckLoot(wrecks, _ignoredTargets, character);
+    }
+
+    private static string DescribeNoWreckLoot(Submarine? mainSub, float range)
+    {
+        var wrecks = MonsterLootHelper.FindWrecksInRange(mainSub, range);
+        if (wrecks.Count == 0) return $"No wreck found within {range:0}m.";
+        return wrecks.Any(MonsterLootHelper.IsThalamusAlive)
+            ? "I'm not going in there: there is a living thalamus in the wreck."
+            : "There is nothing left to loot in the wreck.";
+    }
+
     private void UpdateScanning(Submarine? mainSub)
     {
         var range = ModConfig.Instance.LootRangeMeters;
-        var candidates = MonsterLootHelper.FindLootTargetsInRange(mainSub, range, _ignoredTargets, character);
+        var candidates = FindTargets(mainSub);
         var entry = BotStatusTracker.GetOrCreate(character);
         entry.MonstersRemaining = candidates.Count;
 
         if (candidates.Count == 0)
         {
             // If we never equipped gear or looted anything yet, finish immediately without touching equipment!
-            if (!_equipmentReady && !_hasEquippedGear && _lootedItems.Count == 0)
+            if (!_equipmentReady && !_hasEquippedGear && _lootedItems.Count == 0 && Stowed.Count == 0)
             {
-                FinishAndDismiss($"No dead monsters with loot or loose items found within {range:0}m.");
+                FinishAndDismiss(LootsWrecks ? DescribeNoWreckLoot(mainSub, range) : $"No dead monsters with loot or loose items found within {range:0}m.");
                 return;
             }
 
@@ -742,7 +820,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         if (!_equipmentReady && (anyTargetOutside || botUnsafe))
         {
             _hasEquippedGear = true;
-            SetGearStep(GearStep.Suit);
+            SetGearStep(GearStep.StowBelongings);
             SetState(BotLootState.Preparing);
             BotStatusTracker.UpdateStatus(
                 character,
@@ -775,7 +853,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     // ------------------------------------------------------------------
     private void UpdateMovingToTarget(float deltaTime, Submarine? mainSub)
     {
-        if (_currentTarget == null || _currentTarget.Removed || !MonsterLootHelper.IsLootTarget(_currentTarget, character))
+        if (_currentTarget == null || _currentTarget.Removed || !MonsterLootHelper.IsLootTarget(_currentTarget, character, LootsWrecks))
         {
             _currentTarget = null;
             SetState(BotLootState.Scanning);
@@ -788,6 +866,12 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
         bool targetInsideSub = MonsterLootHelper.IsInsideFriendlySub(_currentTarget, mainSub);
         bool botInsideSub = MonsterLootHelper.IsInsideFriendlySub(character, mainSub);
+
+        // Going from one sub or wreck to another, or outside, means leaving the current one first
+        var botSub = character.CurrentHull?.Submarine;
+        var targetSub = _currentTarget.Submarine;
+        bool targetInWreck = MonsterLootHelper.IsWreck(targetSub);
+        bool mustExit = botSub != null && (targetSub == null || !botSub.GetConnectedSubs().Contains(targetSub));
 
         if (targetInsideSub)
         {
@@ -803,7 +887,15 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             _targetElapsedTimer += deltaTime;
         }
 
-        if (distDisplay <= LootDistanceDisplay && (!botInsideSub || targetInsideSub))
+        bool inReach = distDisplay <= LootDistanceDisplay && (!botInsideSub || targetInsideSub);
+        if (targetInWreck)
+        {
+            // Not through walls and floors: be in the same room, or let the game decide that it can be interacted with
+            var targetHull = (_currentTarget as Character)?.CurrentHull ?? (_currentTarget as Item)?.CurrentHull;
+            inReach = botSub == targetSub &&
+                      (inReach && character.CurrentHull == targetHull || _goTo is { IsCompleted: true } && _goTo.Target == _currentTarget);
+        }
+        if (inReach)
         {
             ClearGoTo();
             _lootTimer = 0f;
@@ -824,10 +916,20 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
         // Skip target if stuck too long, taking unreasonably long, or if there is no path
         if (_noProgressTimer > MaxStuckBeforeSkipSeconds || _travelFailures >= MaxTravelFailures ||
-            ((targetInsideSub || _targetOutsideTravelStarted) && _targetElapsedTimer > MaxOutsideTravelSeconds))
+            ((targetInsideSub || _targetOutsideTravelStarted) && _targetElapsedTimer > (targetInWreck ? MaxWreckTravelSeconds : MaxOutsideTravelSeconds)))
         {
             _ignoredTargets.Add(_currentTarget);
-            BotStatusTracker.ForceSpeak(character, $"Cannot reach {targetName}, skipping to the next target.");
+            if (LootsWrecks && targetSub != null && ++_wreckFailures >= MaxFailuresPerWreck)
+            {
+                // Probably all behind the same blocked door
+                _wreckFailures = 0;
+                _ignoredWrecks.Add(targetSub);
+                BotStatusTracker.SpeakResult(character, "I can't get to the rest of the loot in this wreck.");
+            }
+            else
+            {
+                BotStatusTracker.ForceSpeak(character, $"Cannot reach {targetName}, skipping to the next target.");
+            }
             _currentTarget = null;
             SetState(BotLootState.Scanning);
             return;
@@ -842,7 +944,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         if (_goTo != null && (_goTo.Abandon || _goTo.IsCompleted))
         {
             // Reaching the exit waypoint while still inside means it doesn't actually lead outside
-            bool failed = _goTo.Abandon || (_outboundWaypoint != null && botInsideSub);
+            bool failed = _goTo.Abandon || (_outboundWaypoint != null && mustExit);
             if (failed)
             {
                 _travelFailures++;
@@ -853,16 +955,33 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         }
 
         // Leave the sub on the side of the target first, then head for the target itself
-        if (_outboundWaypoint?.Removed == true || targetInsideSub)
+        if (_outboundWaypoint?.Removed == true || (!mustExit && (targetInsideSub || botSub != null)))
         {
             _outboundWaypoint = null;
         }
-        else if (botInsideSub)
+        else if (mustExit)
         {
-            _outboundWaypoint ??= FindOutboundWaypoint(mainSub!, _currentTarget.WorldPosition);
+            _outboundWaypoint ??= FindOutboundWaypoint(botSub!, _currentTarget.WorldPosition);
         }
 
         EnsureGoTo((ISpatialEntity?)_outboundWaypoint ?? _currentTarget, allowOutside: !botInsideSub || !targetInsideSub);
+        if (_outboundWaypoint == null && targetInWreck) SelectWreckTarget(_currentTarget);
+    }
+
+    /// <summary>
+    /// Outside, HumanAIController only looks for a way into a sub when the selected AI target is in it. Nothing in a wreck
+    /// has one (hulls in other subs do), so provide it after the go-to has selected its own. It is kept out of the
+    /// list of AI targets, so that monsters don't react to it.
+    /// </summary>
+    private void SelectWreckTarget(Entity target)
+    {
+        if (target.AiTarget != null) return;
+        if (_wreckAiTarget?.Entity != target)
+        {
+            _wreckAiTarget = new AITarget(target);
+            AITarget.List.Remove(_wreckAiTarget);
+        }
+        HumanAIController.SelectTarget(_wreckAiTarget);
     }
 
     // ------------------------------------------------------------------
@@ -904,15 +1023,17 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             }
         }
 
-        string source = _currentTarget is Character ? $" from {name}" : "";
+        _wreckFailures = 0;
+        bool isLooseItem = _currentTarget is Item targetItem && items.Contains(targetItem);
+        string source = isLooseItem ? "" : $" from {name}";
         string result = taken.Count > 0
             ? $"Looted {MonsterLootHelper.FormatCounts(taken)}{source}."
             : $"Finished checking {name}.";
 
         if (leftSomething)
         {
-            // Going back only helps if there is loot to drop off
-            if (_lootedItems.Count > 0)
+            // Going back makes room by dropping off loot and used tanks and batteries
+            if (_lootedItems.Count > 0 || !MonsterLootHelper.HasRoomForLoot(character))
             {
                 BotStatusTracker.SpeakResult(character, $"{(taken.Count > 0 ? result + " " : "")}Inventory full! Returning to sub to drop off.");
                 _returningBecauseInventoryFull = true;
@@ -966,6 +1087,31 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             return;
         }
 
+        // Get out of the wreck first: its waypoints aren't linked to those of the sub
+        if (character.CurrentHull?.Submarine is { } currentSub)
+        {
+            if (_goTo != null && _goTo.Target == _outboundWaypoint && (_goTo.Abandon || _goTo.IsCompleted))
+            {
+                if (_outboundWaypoint != null) _failedOutboundWaypoints.Add(_outboundWaypoint);
+                _outboundWaypoint = null;
+                ClearGoTo();
+            }
+            _outboundWaypoint ??= FindOutboundWaypoint(currentSub, mainSub.WorldPosition);
+            if (_outboundWaypoint != null)
+            {
+                BotStatusTracker.UpdateStatus(character, state, isRetreat ? $"{_retreatReason} (leaving the wreck)" : "Leaving the wreck", speak: false);
+                EnsureGoTo(_outboundWaypoint, allowOutside: true);
+                return;
+            }
+            // All exits failed once: try them again
+            _failedOutboundWaypoints.Clear();
+        }
+        else if (_outboundWaypoint != null)
+        {
+            _outboundWaypoint = null;
+            ClearGoTo();
+        }
+
         if (_goTo?.Abandon == true && _returnHull != null)
         {
             _failedReturnHulls.Add(_returnHull);
@@ -992,7 +1138,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         EnsureGoTo(_returnHull, allowOutside: true);
 
         float distanceToSubMeters = MonsterLootHelper.DisplayToMeters(MonsterLootHelper.GetDistanceFromSubDisplay(character.WorldPosition, mainSub));
-        if (isRetreat && distanceToSubMeters > ThreatDetourMinDistanceFromSubMeters)
+        if (isRetreat && character.CurrentHull == null && distanceToSubMeters > ThreatDetourMinDistanceFromSubMeters)
         {
             SteerAwayFromThreat(deltaTime, _returnHull.WorldPosition);
         }
@@ -1062,21 +1208,12 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 var nextLoot = _lootedItems.FirstOrDefault();
                 if (nextLoot == null)
                 {
-                    if (_returningBecauseInventoryFull && !_returningDueToDanger)
-                    {
-                        _returningBecauseInventoryFull = false;
-                        ClearGoTo();
-                        BotStatusTracker.ForceSpeak(character, "Loot stored! Heading back out for the rest.");
-                        SetState(BotLootState.Preparing);
-                        SetGearStep(GearStep.SuitOxygen);
-                        return;
-                    }
                     _storeStep = StoreStep.SuitTank;
                     ClearActiveStoreTarget();
                     return;
                 }
 
-                var targetContainer = StorageHelper.FindLootContainer(character, nextLoot, mainSub);
+                var targetContainer = StoreTargetOr(nextLoot, () => StorageHelper.FindLootContainer(character, nextLoot, mainSub));
                 if (targetContainer == null)
                 {
                     _lootedItems.Remove(nextLoot);
@@ -1088,6 +1225,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 {
                     // Only the loot goes in the final summary, not the borrowed gear
                     bool stored = nextLoot.ParentInventory == targetContainer.Inventory;
+                    if (stored) _lootStoredThisTrip++;
                     RecordStoredLoot(stored ? StorageHelper.GetStorageLocation(targetContainer).Format() : KeptInInventory, nextLoot.Name);
                     _lootedItems.Remove(nextLoot);
                 }
@@ -1134,7 +1272,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                     return;
                 }
 
-                var targetContainer = StorageHelper.FindBatteryContainer(character, nextBat, mainSub);
+                var targetContainer = StoreTargetOr(nextBat, () => StorageHelper.FindBatteryContainer(character, nextBat, mainSub));
                 if (targetContainer == null)
                 {
                     _failedToStoreItems.Add(nextBat);
@@ -1156,17 +1294,15 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 var nextTank = spares.FirstOrDefault();
                 if (nextTank == null)
                 {
-                    _storeStep = StoreStep.Scooter;
-                    ClearActiveStoreTarget();
+                    FinishStoringSpares();
                     return;
                 }
 
-                var targetContainer = StorageHelper.FindOxygenTankContainer(character, nextTank, mainSub);
+                var targetContainer = StoreTargetOr(nextTank, () => StorageHelper.FindOxygenTankContainer(character, nextTank, mainSub));
                 if (targetContainer == null)
                 {
                     _failedToStoreItems.Add(nextTank);
-                    _storeStep = StoreStep.Scooter;
-                    ClearActiveStoreTarget();
+                    FinishStoringSpares();
                     return;
                 }
 
@@ -1184,7 +1320,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 }
 
                 EquipmentHelper.UnequipScooter(character, scooter);
-                var targetContainer = StorageHelper.FindScooterContainer(character, scooter, mainSub);
+                var targetContainer = StoreTargetOr(scooter, () => StorageHelper.FindScooterContainer(character, scooter, mainSub));
                 if (targetContainer == null)
                 {
                     _failedToStoreItems.Add(scooter);
@@ -1201,7 +1337,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             {
                 if (equippedSuit == null || _failedToStoreItems.Contains(equippedSuit))
                 {
-                    _storeStep = StoreStep.Done;
+                    _storeStep = StoreStep.Belongings;
                     ClearActiveStoreTarget();
                     return;
                 }
@@ -1210,19 +1346,47 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 if (!StorageHelper.IsSafeToRemoveSuit(character))
                 {
                     BotStatusTracker.ForceSpeak(character, "Keeping diving suit on because the hull is unsafe.");
-                    _storeStep = StoreStep.Done;
+                    _storeStep = StoreStep.Belongings;
                     return;
                 }
 
-                var locker = StorageHelper.FindDivingSuitLocker(character, equippedSuit, mainSub);
+                var locker = StoreTargetOr(equippedSuit, () => StorageHelper.FindDivingSuitLocker(character, equippedSuit, mainSub));
                 if (locker == null)
                 {
                     BotStatusTracker.ForceSpeak(character, "No free diving suit locker found, keeping suit equipped.");
-                    _storeStep = StoreStep.Done;
+                    _storeStep = StoreStep.Belongings;
                     return;
                 }
 
                 WalkAndStore(equippedSuit, locker, deltaTime);
+                break;
+            }
+
+            case StoreStep.Belongings:
+            {
+                // Someone else may have taken them in the meantime
+                Stowed.RemoveAll(i => i.Removed || i.GetRootInventoryOwner() is Character);
+                var item = Stowed.Contains(_currentGearTarget!)
+                    ? _currentGearTarget
+                    : Stowed.OrderBy(i => Vector2.DistanceSquared(i.WorldPosition, character.WorldPosition)).FirstOrDefault();
+                if (item == null)
+                {
+                    _currentGearTarget = null;
+                    ClearActiveStoreTarget();
+                    _storeStep = StoreStep.Done;
+                    return;
+                }
+
+                BotStatusTracker.UpdateStatus(character, BotLootState.Storing, $"Taking back {item.Name}", speak: false);
+                bool reached = WalkToItemAndPickup(item, deltaTime);
+                if (!reached && !_unreachableGear.Contains(item)) return;
+
+                if (!reached || !character.Inventory.TryPutItem(item, character, CharacterInventory.AnySlot))
+                {
+                    BotStatusTracker.SpeakResult(character, $"I couldn't take back my {item.Name}.");
+                }
+                Stowed.Remove(item);
+                _currentGearTarget = null;
                 break;
             }
 
@@ -1235,7 +1399,9 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
                 string prefix = _returningDueToDanger
                     ? $"Retreated safely ({_retreatReason})."
-                    : "Done!";
+                    : _abortReason != ""
+                        ? _abortReason
+                        : "Done!";
 
                 string finalMsg = summaryParts.Count > 0
                     ? $"{prefix} Looted {string.Join("; ", summaryParts)}."
@@ -1245,6 +1411,35 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// After a drop-off, head out again for the rest of the loot. Otherwise put away the scooter and the suit too.
+    /// </summary>
+    private void FinishStoringSpares()
+    {
+        ClearActiveStoreTarget();
+        if (_returningBecauseInventoryFull && !_returningDueToDanger)
+        {
+            _returningBecauseInventoryFull = false;
+            _tripsWithoutLoot = _lootStoredThisTrip > 0 ? 0 : _tripsWithoutLoot + 1;
+            _lootStoredThisTrip = 0;
+
+            // Don't go back and forth forever if something else fills the inventory
+            if (MonsterLootHelper.HasRoomForLoot(character) && _tripsWithoutLoot < MaxTripsWithoutLoot)
+            {
+                BotStatusTracker.ForceSpeak(character, "Loot stored! Heading back out for the rest.");
+                SetState(BotLootState.Preparing);
+                SetGearStep(GearStep.SuitOxygen);
+                return;
+            }
+            bool couldNotStore = _storedSummary.ContainsKey(KeptInInventory) ||
+                                 _failedToStoreItems.Any(i => MonsterLootHelper.IsCarryingLoot(character, i));
+            _abortReason = couldNotStore
+                ? "Stopped early: no storage space left on the sub for what I'm carrying."
+                : "Stopped early: my own gear leaves no room for loot.";
+        }
+        _storeStep = StoreStep.Scooter;
     }
 
     /// <summary>
@@ -1265,6 +1460,28 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
 
         SwapContained(fresh, holder, current);
         return true;
+    }
+
+    /// <summary>
+    /// Stick to the container the bot is already heading for, for the same reason as <see cref="CurrentGearTargetOr"/>.
+    /// </summary>
+    private ItemContainer? StoreTargetOr(Item item, Func<ItemContainer?> find)
+    {
+        var current = _containerToStoreIn;
+        bool usable = _itemToStore == item && current != null && !current.Item.Removed && !current.Locked &&
+                      !current.IsFull && current.CanBeContained(item);
+        return usable ? current : find();
+    }
+
+    /// <summary>
+    /// Gives up before leaving, but still puts the gear back and takes back the belongings.
+    /// </summary>
+    private void AbortPreparing(string reason)
+    {
+        _abortReason = reason;
+        _returningBecauseInventoryFull = false;
+        SetState(BotLootState.Storing);
+        _storeStep = StoreStep.Loot;
     }
 
     private void ClearActiveStoreTarget()
@@ -1333,7 +1550,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
             _orderDismissed = true;
             try
             {
-                var currentOrder = character.CurrentOrders.FirstOrDefault(o => o.Identifier == Plugin.OrderIdentifier);
+                var currentOrder = character.CurrentOrders.FirstOrDefault(o => o.Identifier == Identifier);
                 if (currentOrder != null)
                 {
                     var dismissal = currentOrder.GetDismissal();
@@ -1371,8 +1588,14 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         _targetOutsideTravelStarted = false;
         _lastSubHull = null;
         _ignoredTargets.Clear();
+        _ignoredWrecks.Clear();
+        _wreckFailures = 0;
+        _requiredDepthTime = double.MinValue;
         _unreachableGear.Clear();
         _failedSuits = 0;
+        _lootStoredThisTrip = 0;
+        _tripsWithoutLoot = 0;
+        _abortReason = "";
         _failedToStoreItems.Clear();
         _storedSummary.Clear();
         ClearGoTo();

@@ -7,6 +7,15 @@
          mustmanuallyassign="true"
          autodismiss="false"
          canbegeneralized="false">
-    <Sprite name="Command_LootNearbyMonsters" texture="Content/UI/CommandUIAtlas.png" sourcerect="512,0,128,128" />
+    <Sprite name="Command_LootNearbyMonsters" texture="%ModDir%/Content/LootNearbyMonsters.png" sourcerect="0,0,128,128" />
+  </Order>
+  <Order name="Loot Wrecks"
+         identifier="lootwrecks"
+         assignmentpriority="90"
+         category="movement"
+         mustmanuallyassign="true"
+         autodismiss="false"
+         canbegeneralized="false">
+    <Sprite name="Command_LootWrecks" texture="%ModDir%/Content/LootWrecks.png" sourcerect="0,0,128,128" />
   </Order>
 </Orders>

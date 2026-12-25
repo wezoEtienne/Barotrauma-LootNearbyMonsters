@@ -10,9 +10,12 @@ public partial class Plugin : IBarotraumaPlugin
 {
     public const string OrderIdentifierString = "lootnearbymonsters";
     public static readonly Identifier OrderIdentifier = new(OrderIdentifierString);
+    public static readonly Identifier WreckOrderIdentifier = new("lootwrecks");
     public static readonly IDebugConsole DebugConsole = PluginServiceProvider.GetService<IDebugConsole>();
 
     private Harmony? _harmony;
+
+    public static bool IsLootOrder(Identifier? identifier) => identifier == OrderIdentifier || identifier == WreckOrderIdentifier;
 
     public void Init()
     {
@@ -51,13 +54,12 @@ public partial class Plugin : IBarotraumaPlugin
 
     public void OnContentLoaded()
     {
-        if (OrderPrefab.Prefabs.ContainsKey(OrderIdentifier))
+        foreach (var identifier in new[] { OrderIdentifier, WreckOrderIdentifier })
         {
-            DebugConsole.NewMessage("[LootNearbyMonsters] Order 'Loot Nearby Monsters' registered in movement category.", Color.LimeGreen);
-        }
-        else
-        {
-            DebugConsole.NewMessage("[LootNearbyMonsters] WARNING: Order prefab 'lootnearbymonsters' not found in OrderPrefab.Prefabs!", Color.Orange);
+            bool found = OrderPrefab.Prefabs.ContainsKey(identifier);
+            DebugConsole.NewMessage(
+                found ? $"[LootNearbyMonsters] Order '{identifier}' registered." : $"[LootNearbyMonsters] WARNING: order '{identifier}' not found!",
+                found ? Color.LimeGreen : Color.Orange);
         }
     }
 }

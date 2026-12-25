@@ -61,7 +61,7 @@ public sealed class ModConfig
                 StepValue = 10f,
                 UseSlider = true,
                 LabelFunc = v => $"{v:0} m",
-                ToolTip = "Maximum distance in meters from the submarine to search for dead monsters and loose items to loot.",
+                ToolTip = "Maximum distance in meters from the submarine to search for dead monsters, loose items and wrecks to loot.",
                 SyncMode = SettingSyncMode.NoSync,
                 ShowInUI = true
             };

@@ -80,10 +80,11 @@ public static class MonsterLootHelper
     /// <summary>
     /// An item floating or lying outside that the bot can simply pick up and carry in its inventory.
     /// </summary>
-    private static bool IsLooseItem(Item? item, Character? bot)
+    private static bool IsLooseItem(Item? item, Character? bot, bool inWreck = false)
     {
         if (item == null || item.Removed || item.Condition <= 0f) return false;
-        if (item.ParentInventory != null || item.Submarine != null || item.CurrentHull != null) return false;
+        if (item.ParentInventory != null) return false;
+        if (inWreck ? !IsLootableWreck(item.Submarine) : item.Submarine != null || item.CurrentHull != null) return false;
         if (!item.AllowedSlots.Contains(InvSlotType.Any)) return false;
         if (!item.GetComponents<Pickable>().Any(p => p.CanBePicked)) return false;
         // Minerals and plants still attached to a wall need a tool
@@ -107,9 +108,9 @@ public static class MonsterLootHelper
     }
 
     /// <summary>
-    /// Loot targets are dead monsters and loose items, e.g. eggs.
+    /// Loot targets are dead monsters and loose items, e.g. eggs, or anything with loot inside wrecks.
     /// </summary>
-    public static bool IsLootTarget(Entity? target, Character? bot) => target switch
+    public static bool IsLootTarget(Entity? target, Character bot, bool wrecks) => wrecks ? IsWreckLootTarget(target, bot) : target switch
     {
         Character monster => IsLootableMonster(monster, bot),
         Item item => IsLooseItem(item, bot),
@@ -121,10 +122,97 @@ public static class MonsterLootHelper
     /// </summary>
     public static List<Item> GetLootableItems(Entity target, Character bot, float reach)
     {
-        if (target is Character monster) return GetLootableItems(monster, bot);
+        if (target is Character corpse) return GetLootableItems(corpse, bot);
+        bool inWreck = target.Submarine != null;
+        if (target is Item container && !IsLooseItem(container, bot, inWreck)) return GetContainerLoot(container, bot);
         return Item.ItemList
-            .Where(i => IsLooseItem(i, bot) && Vector2.Distance(i.WorldPosition, bot.WorldPosition) <= reach)
+            .Where(i => i.Submarine == target.Submarine && IsLooseItem(i, bot, inWreck) &&
+                        (!inWreck || i == target || i.CurrentHull == bot.CurrentHull) &&
+                        Vector2.Distance(i.WorldPosition, bot.WorldPosition) <= reach)
             .ToList();
+    }
+
+    // ------------------------------------------------------------------
+    // WRECKS
+    // ------------------------------------------------------------------
+    private static readonly Identifier[] WreckContainerTags =
+    {
+        new("container"), new("locker"), new("crate"), new("suppliescontainer"), new("storageorgan"),
+        new("wreckdivingsuitcontainer"), new("wreckoxygentankcontainer"), new("wreckammoboxcontainer"),
+        new("wreckweaponholder"), new("wreckextinguisherholder")
+    };
+
+    public static bool IsWreck(Submarine? sub) => sub?.Info?.IsWreck == true;
+
+    /// <summary>
+    /// A wreck taken over by a living thalamus is far too dangerous for a bot on its own.
+    /// </summary>
+    public static bool IsThalamusAlive(Submarine wreck) => wreck.WreckAI?.IsAlive == true;
+
+    private static bool IsLootableWreck(Submarine? sub) => IsWreck(sub) && !IsThalamusAlive(sub!);
+
+    public static List<Submarine> FindWrecksInRange(Submarine? mainSub, float rangeMeters)
+    {
+        mainSub ??= Submarine.MainSub;
+        if (mainSub == null) return new List<Submarine>();
+        float range = MetersToDisplay(rangeMeters);
+        return Submarine.Loaded.Where(sub =>
+        {
+            if (!IsWreck(sub)) return false;
+            // Measure to the closest edge of the wreck
+            var half = new Vector2(sub.Borders.Width, sub.Borders.Height) * 0.5f;
+            var closest = Vector2.Clamp(mainSub.WorldPosition, sub.WorldPosition - half, sub.WorldPosition + half);
+            return GetDistanceFromSubDisplay(closest, mainSub) <= range;
+        }).ToList();
+    }
+
+    public static List<Entity> FindWreckLoot(IReadOnlyCollection<Submarine> wrecks, ISet<Entity> ignoredTargets, Character bot)
+    {
+        if (wrecks.Count == 0) return new List<Entity>();
+        return Character.CharacterList.Cast<Entity>().Concat(Item.ItemList)
+            .Where(e => e.Submarine != null && wrecks.Contains(e.Submarine) && !ignoredTargets.Contains(e) && IsWreckLootTarget(e, bot))
+            .ToList();
+    }
+
+    private static bool IsWreckLootTarget(Entity? target, Character bot)
+    {
+        if (target == null || target.Removed || !IsLootableWreck(target.Submarine)) return false;
+        return target switch
+        {
+            Character corpse => corpse.IsDead && !corpse.IsOnPlayerTeam && !corpse.IsPet && GetLootableItems(corpse, bot).Count > 0,
+            Item item => IsLooseItem(item, bot, inWreck: true) || GetContainerLoot(item, bot).Count > 0,
+            _ => false
+        };
+    }
+
+    private static List<Item> GetContainerLoot(Item container, Character bot)
+    {
+        var result = new List<Item>();
+        if (container.ParentInventory != null || !WreckContainerTags.Any(tag => container.HasTag(tag))) return result;
+        if (!container.HasAccess(bot) || IsItemIgnored(container, bot)) return result;
+
+        foreach (var component in container.GetComponents<ItemContainer>())
+        {
+            if (component.Locked) continue;
+            result.AddRange(component.Inventory.AllItems.Where(item =>
+                !item.Removed && item.Condition > 0f && item.AllowedSlots.Contains(InvSlotType.Any) &&
+                item.IsInteractable(bot) && !item.Illegitimate && !ExplodesOnImpact(item) && !IsItemIgnored(item, bot)));
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The clothes, ID card and headset of dead people aren't worth the space.
+    /// </summary>
+    private static bool IsWornByHuman(Character corpse, Item item)
+    {
+        if (!corpse.IsHuman || corpse.IsHusk) return false;
+        for (int i = 0; i < corpse.Inventory.Capacity; i++)
+        {
+            if (corpse.Inventory.SlotTypes[i] is InvSlotType.Any or InvSlotType.LeftHand or InvSlotType.RightHand) continue;
+            if (corpse.Inventory.GetItemAt(i) == item) return true;
+        }
+        return false;
     }
 
     public static string GetTargetDisplayName(Entity target) => target switch
@@ -170,6 +258,9 @@ public static class MonsterLootHelper
         {
             if (item == null || item.Removed || item.Condition <= 0f) continue;
             if (IsItemIgnored(item, bot)) continue;
+            // E.g. a diving suit worn by a husk: it can only be worn, not carried
+            if (!item.AllowedSlots.Contains(InvSlotType.Any)) continue;
+            if (IsWornByHuman(corpse, item)) continue;
             result.Add(item);
         }
         return result;
@@ -178,8 +269,8 @@ public static class MonsterLootHelper
     public static List<Entity> FindLootTargetsInRange(
         Submarine? mainSub,
         float rangeMeters,
-        ISet<Entity>? ignoredTargets = null,
-        Character? bot = null)
+        ISet<Entity>? ignoredTargets,
+        Character bot)
     {
         mainSub ??= Submarine.MainSub;
         if (mainSub == null) return new List<Entity>();
@@ -190,7 +281,7 @@ public static class MonsterLootHelper
         foreach (var c in Character.CharacterList.Cast<Entity>().Concat(Item.ItemList))
         {
             if (ignoredTargets != null && ignoredTargets.Contains(c)) continue;
-            if (!IsLootTarget(c, bot)) continue;
+            if (!IsLootTarget(c, bot, wrecks: false)) continue;
 
             float distFromSub = GetDistanceFromSubDisplay(c.WorldPosition, mainSub);
             if (distFromSub <= maxDisplayDist)
@@ -219,7 +310,7 @@ public static class MonsterLootHelper
 
     public static bool HasRoomForLoot(Character bot)
     {
-        return HasFreeInventorySlot(bot) || GetWornBagInventory(bot) is { } bag && !bag.IsFull();
+        return CountFreeSlots(bot) > 0 || GetWornBagInventory(bot) is { } bag && !bag.IsFull();
     }
 
     /// <summary>
@@ -240,17 +331,18 @@ public static class MonsterLootHelper
                (item.ParentInventory == bot.Inventory || item.ParentInventory == GetWornBagInventory(bot));
     }
 
-    public static bool HasFreeInventorySlot(Character bot)
+    /// <summary>
+    /// Free general-purpose slots. Empty clothing and hand slots don't count, loot can't go there.
+    /// </summary>
+    public static int CountFreeSlots(Character bot)
     {
-        if (bot?.Inventory == null) return false;
+        if (bot?.Inventory == null) return 0;
+        int count = 0;
         for (int i = 0; i < bot.Inventory.Capacity; i++)
         {
-            if (bot.Inventory.GetItemAt(i) == null)
-            {
-                return true;
-            }
+            if (bot.Inventory.SlotTypes[i] == InvSlotType.Any && bot.Inventory.GetItemAt(i) == null) count++;
         }
-        return false;
+        return count;
     }
 
     public static bool IsSubInventoryFriendly(Item? item, Character bot)

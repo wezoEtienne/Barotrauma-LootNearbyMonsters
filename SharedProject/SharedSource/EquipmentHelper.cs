@@ -15,7 +15,7 @@ public static class EquipmentHelper
     public static readonly Identifier BatteryTag = new("mobilebattery");
     public static readonly Identifier BatteryChargerTag = new("batterycellrecharger");
 
-    public static float GetRequiredDepthForTarget(Character bot, Submarine? mainSub, float lootRangeMeters)
+    public static float GetRequiredDepthForTarget(Character bot, Submarine? mainSub, float lootRangeMeters, IEnumerable<Entity> targets)
     {
         float required = 0f;
         if (Level.Loaded != null)
@@ -28,7 +28,7 @@ public static class EquipmentHelper
             // Add margin for going below the sub to loot monsters
             required += Math.Min(lootRangeMeters * 0.5f, 200f);
 
-            foreach (var target in MonsterLootHelper.FindLootTargetsInRange(mainSub, lootRangeMeters, null, bot))
+            foreach (var target in targets)
             {
                 required = Math.Max(required, Level.Loaded.GetRealWorldDepth(target.WorldPosition.Y) + 50f);
             }
@@ -182,6 +182,32 @@ public static class EquipmentHelper
             best = Math.Max(best, tank.ConditionPercentage);
         }
         return best;
+    }
+
+    private static readonly Identifier[] UsefulOutsideTags =
+    {
+        new("weapon"), new("gun"), new("handheldammo"), new("medical"), new("diving"), new("mobileradio"),
+        new("handlocker"), DivingSuitTag, OxygenSourceTag, ScooterTag, BatteryTag
+    };
+
+    /// <summary>
+    /// Things like tools, in the hands or the general slots, that only take up space outside. Worn items and bag contents stay.
+    /// </summary>
+    public static List<Item> GetUnnecessaryItems(Character bot)
+    {
+        var result = new List<Item>();
+        for (int i = 0; i < bot.Inventory.Capacity; i++)
+        {
+            if (bot.Inventory.SlotTypes[i] is not (InvSlotType.Any or InvSlotType.LeftHand or InvSlotType.RightHand)) continue;
+            foreach (var item in bot.Inventory.GetItemsAt(i))
+            {
+                if (item.Removed || item.IsStuckInHandSlot || result.Contains(item)) continue;
+                if (UsefulOutsideTags.Any(tag => item.HasTag(tag))) continue;
+                if (!item.IsInteractable(bot) || MonsterLootHelper.IsItemIgnored(item, bot)) continue;
+                result.Add(item);
+            }
+        }
+        return result;
     }
 
     private static readonly Identifier[] StorageTags =

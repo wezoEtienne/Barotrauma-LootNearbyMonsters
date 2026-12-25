@@ -215,7 +215,7 @@ public static class StorageHelper
         return FindGeneralStorageContainer(bot, lootItem, sub);
     }
 
-    public static ItemContainer? FindGeneralStorageContainer(Character bot, Item itemToStore, Submarine? sub)
+    public static ItemContainer? FindGeneralStorageContainer(Character bot, Item itemToStore, Submarine? sub, bool nearest = false)
     {
         sub ??= Submarine.MainSub;
         if (sub == null) return null;
@@ -243,6 +243,7 @@ public static class StorageHelper
 
             float score = (sameItemInside ? 3000f : 0f) + (isMed && isMedItem ? 2500f : 0f) - dist;
             if (item.HasTag(LockerTag) || item.HasTag(ContainerTag)) score += 500f;
+            if (nearest) score = -dist;
 
             if (score > bestScore)
             {

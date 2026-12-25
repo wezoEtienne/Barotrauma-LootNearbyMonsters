@@ -66,7 +66,9 @@ public static class AirlockDoorPatch
             var second = path.Nodes[i].ConnectedDoor;
             if (second?.LinkedGap == null || second == first) continue;
 
-            if (first != null && GetAirlock(first, second) is { } airlock)
+            // Wrecks are flooded already
+            bool isWreck = second.Item.Submarine?.Info?.IsWreck == true;
+            if (first != null && !isWreck && GetAirlock(first, second) is { } airlock)
             {
                 var (blockFirst, blockSecond) = AirlockRules.GetBlockedDoors(
                     GetPosition(bot, path.CurrentIndex, airlock, first, second, firstIndex, i),

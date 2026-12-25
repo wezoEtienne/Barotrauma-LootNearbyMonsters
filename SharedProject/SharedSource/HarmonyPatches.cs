@@ -14,7 +14,7 @@ public static class HarmonyPatches
         float priorityModifier,
         ref AIObjective? __result)
     {
-        if (order == null || order.Identifier != Plugin.OrderIdentifier)
+        if (order == null || !Plugin.IsLootOrder(order.Identifier))
         {
             return true; // Run vanilla
         }
@@ -26,7 +26,7 @@ public static class HarmonyPatches
             return true;
         }
 
-        __result = new AIObjectiveLootNearbyMonsters(character, __instance, priorityModifier, order.Option);
+        __result = new AIObjectiveLootNearbyMonsters(character, __instance, priorityModifier, order.Option, order.Identifier);
         return false; // Skip vanilla
     }
 
@@ -44,9 +44,7 @@ public static class HarmonyPatches
             return;
         }
 
-        if (__instance.objectiveManager.CurrentOrder?.Identifier != Plugin.OrderIdentifier) return;
-
-        var lootObjective = __instance.objectiveManager.GetOrder<AIObjectiveLootNearbyMonsters>();
+        var lootObjective = __instance.objectiveManager.CurrentOrder as AIObjectiveLootNearbyMonsters;
         if (lootObjective?.CanContinueOutside == true)
         {
             __result = 0f;
@@ -62,6 +60,8 @@ public static class HarmonyPatches
         if (HumanAIController.IsFriendly(__instance.Character, attacker)) return;
 
         // Orders are kept in CurrentOrders, not in ObjectiveManager.Objectives.
-        __instance.ObjectiveManager.GetOrder<AIObjectiveLootNearbyMonsters>()?.NotifyAttacked(attacker);
+        var lootObjective = __instance.ObjectiveManager.CurrentOrder as AIObjectiveLootNearbyMonsters ??
+                            __instance.ObjectiveManager.GetOrder<AIObjectiveLootNearbyMonsters>();
+        lootObjective?.NotifyAttacked(attacker);
     }
 }
