@@ -2,12 +2,16 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
+using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace LootNearbyMonsters;
 
 public static class MonsterLootHelper
 {
+    // The small eggs, which fit in an inventory. The big ones in nests either need both hands or can't be picked up.
+    private static readonly HashSet<Identifier> EggIdentifiers = new() { new("smallcrawleregg"), new("smallmudraptoregg") };
+
     public static float DisplayToMeters(float displayDistance)
     {
         return displayDistance * Math.Max(0.0001f, Physics.DisplayToRealWorldRatio);
@@ -57,7 +61,8 @@ public static class MonsterLootHelper
             {
                 return true;
             }
-            if (bot != null && current.IgnoreByAI(bot))
+            // The game tags monster eggs as ignored by bots, but this order is meant to collect them
+            if (bot != null && !IsMonsterEgg(current) && current.IgnoreByAI(bot))
             {
                 return true;
             }
@@ -70,8 +75,76 @@ public static class MonsterLootHelper
         return false;
     }
 
-    public static bool IsInsideFriendlySub(Character? c, Submarine? mainSub)
+    public static bool IsMonsterEgg(Item item) => EggIdentifiers.Contains(item.Prefab.Identifier);
+
+    /// <summary>
+    /// An item floating or lying outside that the bot can simply pick up and carry in its inventory.
+    /// </summary>
+    private static bool IsLooseItem(Item? item, Character? bot)
     {
+        if (item == null || item.Removed || item.Condition <= 0f) return false;
+        if (item.ParentInventory != null || item.Submarine != null || item.CurrentHull != null) return false;
+        if (!item.AllowedSlots.Contains(InvSlotType.Any)) return false;
+        if (!item.GetComponents<Pickable>().Any(p => p.CanBePicked)) return false;
+        // Minerals and plants still attached to a wall need a tool
+        if (item.GetComponents<Holdable>().Any(h => h.Attached)) return false;
+        if (!item.IsInteractable(bot) || item.Illegitimate) return false;
+        return !ExplodesOnImpact(item) && !IsItemIgnored(item, bot);
+    }
+
+    /// <summary>
+    /// Volatile things (nitroglycerin, eggs shot by a broodmother...) are too dangerous to bring back.
+    /// The small eggs only burst outside, so they are fine once picked up.
+    /// </summary>
+    private static bool ExplodesOnImpact(Item item)
+    {
+        if (IsMonsterEgg(item)) return false;
+        foreach (var effect in item.GetStatusEffectsOfType(ActionType.OnImpact))
+        {
+            if (effect.Explosions.Any()) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Loot targets are dead monsters and loose items, e.g. eggs.
+    /// </summary>
+    public static bool IsLootTarget(Entity? target, Character? bot) => target switch
+    {
+        Character monster => IsLootableMonster(monster, bot),
+        Item item => IsLooseItem(item, bot),
+        _ => false
+    };
+
+    /// <summary>
+    /// The items to take from a target. Loose items often lie together, so all of those within reach are taken at once.
+    /// </summary>
+    public static List<Item> GetLootableItems(Entity target, Character bot, float reach)
+    {
+        if (target is Character monster) return GetLootableItems(monster, bot);
+        return Item.ItemList
+            .Where(i => IsLooseItem(i, bot) && Vector2.Distance(i.WorldPosition, bot.WorldPosition) <= reach)
+            .ToList();
+    }
+
+    public static string GetTargetDisplayName(Entity target) => target switch
+    {
+        Character monster => GetMonsterDisplayName(monster),
+        Item item => item.Name,
+        _ => "loot"
+    };
+
+    /// <summary>
+    /// E.g. "8 Alien Blood, 1 Swim Bladder".
+    /// </summary>
+    public static string FormatCounts(IEnumerable<string> itemNames)
+    {
+        return string.Join(", ", itemNames.GroupBy(name => name).Select(group => $"{group.Count()} {group.Key}"));
+    }
+
+    public static bool IsInsideFriendlySub(Entity? target, Submarine? mainSub)
+    {
+        var c = target as Character;
         if (c == null || c.CurrentHull == null || mainSub == null) return false;
         return c.CurrentHull.Submarine == mainSub || mainSub.GetConnectedSubs().Contains(c.CurrentHull.Submarine);
     }
@@ -102,22 +175,22 @@ public static class MonsterLootHelper
         return result;
     }
 
-    public static List<Character> FindDeadMonstersInRange(
+    public static List<Entity> FindLootTargetsInRange(
         Submarine? mainSub,
         float rangeMeters,
-        ISet<Character>? ignoredTargets = null,
+        ISet<Entity>? ignoredTargets = null,
         Character? bot = null)
     {
         mainSub ??= Submarine.MainSub;
-        if (mainSub == null) return new List<Character>();
+        if (mainSub == null) return new List<Entity>();
 
         float maxDisplayDist = MetersToDisplay(rangeMeters);
-        var found = new List<Character>();
+        var found = new List<Entity>();
 
-        foreach (var c in Character.CharacterList)
+        foreach (var c in Character.CharacterList.Cast<Entity>().Concat(Item.ItemList))
         {
             if (ignoredTargets != null && ignoredTargets.Contains(c)) continue;
-            if (!IsLootableMonster(c, bot)) continue;
+            if (!IsLootTarget(c, bot)) continue;
 
             float distFromSub = GetDistanceFromSubDisplay(c.WorldPosition, mainSub);
             if (distFromSub <= maxDisplayDist)
@@ -128,26 +201,43 @@ public static class MonsterLootHelper
         return found;
     }
 
-    public static Character? FindNearestMonsterInRange(
-        Character bot,
-        Submarine? mainSub,
-        float rangeMeters,
-        ISet<Character>? ignoredTargets)
-    {
-        var candidates = FindDeadMonstersInRange(mainSub, rangeMeters, ignoredTargets, bot);
-        if (candidates.Count == 0) return null;
-
-        return candidates
-            .OrderBy(c => Vector2.DistanceSquared(bot.WorldPosition, c.WorldPosition))
-            .FirstOrDefault();
-    }
-
     public static string GetMonsterDisplayName(Character c)
     {
         if (c == null) return "Monster";
         if (!string.IsNullOrWhiteSpace(c.DisplayName)) return c.DisplayName;
         if (!string.IsNullOrWhiteSpace(c.Name)) return c.Name;
         return c.SpeciesName.IsEmpty ? "Monster" : c.SpeciesName.ToString();
+    }
+
+    /// <summary>
+    /// The inside of the backpack or belt the bot is wearing, if any.
+    /// </summary>
+    private static ItemInventory? GetWornBagInventory(Character bot)
+    {
+        return bot.Inventory?.GetItemInLimbSlot(InvSlotType.Bag)?.GetComponent<ItemContainer>()?.Inventory;
+    }
+
+    public static bool HasRoomForLoot(Character bot)
+    {
+        return HasFreeInventorySlot(bot) || GetWornBagInventory(bot) is { } bag && !bag.IsFull();
+    }
+
+    /// <summary>
+    /// Puts the item in the worn backpack or belt, or in the bot's own slots if it doesn't fit there.
+    /// </summary>
+    public static bool TryTakeLoot(Character bot, Item item)
+    {
+        if (GetWornBagInventory(bot) is { } bag && bag.CanBePut(item) && bag.TryPutItem(item, bot)) return true;
+        return bot.Inventory.IsAnySlotAvailable(item) && bot.Inventory.TryPutItem(item, bot, CharacterInventory.AnySlot);
+    }
+
+    /// <summary>
+    /// False if the item is gone or in use, e.g. a looted oxygen tank that is now in the suit.
+    /// </summary>
+    public static bool IsCarryingLoot(Character bot, Item item)
+    {
+        return !item.Removed && item.ParentInventory != null &&
+               (item.ParentInventory == bot.Inventory || item.ParentInventory == GetWornBagInventory(bot));
     }
 
     public static bool HasFreeInventorySlot(Character bot)
@@ -161,17 +251,6 @@ public static class MonsterLootHelper
             }
         }
         return false;
-    }
-
-    public static int CountFreeInventorySlots(Character bot)
-    {
-        if (bot?.Inventory == null) return 0;
-        int free = 0;
-        for (int i = 0; i < bot.Inventory.Capacity; i++)
-        {
-            if (bot.Inventory.GetItemAt(i) == null) free++;
-        }
-        return free;
     }
 
     public static bool IsSubInventoryFriendly(Item? item, Character bot)

@@ -12,7 +12,6 @@ public static class HarmonyPatches
         AIObjectiveManager __instance,
         Order order,
         float priorityModifier,
-        bool isSubObjective,
         ref AIObjective? __result)
     {
         if (order == null || order.Identifier != Plugin.OrderIdentifier)
@@ -31,18 +30,38 @@ public static class HarmonyPatches
         return false; // Skip vanilla
     }
 
+    [HarmonyPatch(typeof(AIObjectiveFindSafety), "GetPriority")]
+    [HarmonyPostfix]
+    public static void FindSafetyGetPriorityPostfix(AIObjectiveFindSafety __instance, ref float __result)
+    {
+        if (__result <= 0f || __result >= AIObjectiveManager.EmergencyObjectivePriority) return;
+
+        var character = __instance.character;
+        var mainSub = Submarine.MainSub;
+        if (character.Removed || character.IsLowInOxygen || !character.IsProtectedFromPressure || mainSub == null ||
+            MonsterLootHelper.IsInsideFriendlySub(character, mainSub))
+        {
+            return;
+        }
+
+        if (__instance.objectiveManager.CurrentOrder?.Identifier != Plugin.OrderIdentifier) return;
+
+        var lootObjective = __instance.objectiveManager.GetOrder<AIObjectiveLootNearbyMonsters>();
+        if (lootObjective?.CanContinueOutside == true)
+        {
+            __result = 0f;
+        }
+    }
+
     [HarmonyPatch(typeof(HumanAIController), nameof(HumanAIController.OnAttacked))]
     [HarmonyPostfix]
     public static void OnAttackedPostfix(HumanAIController __instance, Character attacker, AttackResult attackResult)
     {
-        if (__instance?.ObjectiveManager == null || attacker == null) return;
+        // Attacks by crewmates also end up here: only a hostile, damaging hit should send the bot home.
+        if (__instance?.ObjectiveManager == null || attacker == null || attackResult.Damage <= 0f) return;
+        if (HumanAIController.IsFriendly(__instance.Character, attacker)) return;
 
-        foreach (var obj in __instance.ObjectiveManager.Objectives)
-        {
-            if (obj is AIObjectiveLootNearbyMonsters lootObj)
-            {
-                lootObj.NotifyAttacked(attacker);
-            }
-        }
+        // Orders are kept in CurrentOrders, not in ObjectiveManager.Objectives.
+        __instance.ObjectiveManager.GetOrder<AIObjectiveLootNearbyMonsters>()?.NotifyAttacked(attacker);
     }
 }

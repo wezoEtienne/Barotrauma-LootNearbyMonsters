@@ -16,6 +16,7 @@ public static class StorageHelper
 
     private static readonly Identifier DivingSuitContainerTag = new("divingsuitcontainer");
     private static readonly Identifier OxygenRefillerTag = new("oxygentankrefiller");
+    private static readonly Identifier RefillableTag = new("refillableoxygensource");
     private static readonly Identifier OxygenContainerTag = new("oxygentankcontainer");
     private static readonly Identifier BatteryChargerTag = new("batterycellrecharger");
     private static readonly Identifier SuppliesContainerTag = new("suppliescontainer");
@@ -96,13 +97,14 @@ public static class StorageHelper
             if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
             if (!ic.CanBeContained(tank)) continue;
 
-            bool isRefiller = item.HasTag(OxygenRefillerTag) || item.HasTag(OxygenContainerTag);
+            bool isRefiller = item.HasTag(OxygenRefillerTag) && tank.HasTag(RefillableTag);
+            bool isTankShelf = item.HasTag(OxygenContainerTag);
             bool isLocker = item.HasTag(SuppliesContainerTag) || item.HasTag(LockerTag) || item.HasTag(ContainerTag);
-            if (!isRefiller && !isLocker) continue;
+            if (!isRefiller && !isTankShelf && !isLocker) continue;
             if (item.HasTag(DivingSuitContainerTag)) continue; // Prefer dedicated shelves over empty suit slots
 
             float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = (isRefiller ? 5000f : 0f) - dist;
+            float score = (isRefiller ? 100000f : isTankShelf ? 5000f : 0f) - dist;
             if (score > bestScore)
             {
                 bestScore = score;
@@ -134,7 +136,7 @@ public static class StorageHelper
             if (!isCharger && !isStorage) continue;
 
             float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = (isCharger ? 5000f : 0f) - dist;
+            float score = (isCharger ? 100000f : 0f) - dist;
             if (score > bestScore)
             {
                 bestScore = score;
@@ -254,6 +256,8 @@ public static class StorageHelper
 
     private static bool IsExcludedContainer(Item containerItem)
     {
+        // Never "store" things in a bag or belt someone is carrying
+        if (containerItem.GetRootInventoryOwner() is Character) return true;
         if (ExcludedContainerTags.Any(t => containerItem.HasTag(new Identifier(t)))) return true;
         var id = containerItem.Prefab.Identifier.Value;
         if (id.Contains("fabricator") || id.Contains("deconstructor") || id.Contains("reactor") ||

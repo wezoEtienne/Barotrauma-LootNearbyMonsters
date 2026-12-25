@@ -1,15 +1,11 @@
-using System;
-using System.Collections.Generic;
-using System.Linq;
 using Barotrauma;
-using Barotrauma.Items.Components;
 using Microsoft.Xna.Framework;
 
 namespace LootNearbyMonsters;
 
 public static class SafetyMonitor
 {
-    public sealed record DangerReport(bool InDanger, string Reason, bool IsUrgentAttack);
+    public sealed record DangerReport(bool InDanger, string Reason, bool IsUrgentAttack, Character? Threat = null);
 
     public static DangerReport CheckForDanger(
         Character bot,
@@ -26,13 +22,13 @@ public static class SafetyMonitor
         if (recentAttacker != null && !recentAttacker.Removed && (now - recentAttackTime) < 4.0)
         {
             var name = MonsterLootHelper.GetMonsterDisplayName(recentAttacker);
-            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true);
+            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true, Threat: recentAttacker);
         }
 
         if (bot.Health < lastHealth - 2.5f && bot.LastAttacker != null && !bot.LastAttacker.Removed && bot.LastAttacker != bot)
         {
             var name = MonsterLootHelper.GetMonsterDisplayName(bot.LastAttacker);
-            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true);
+            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true, Threat: bot.LastAttacker);
         }
 
         // 2. Significant health loss / bleeding
@@ -107,7 +103,7 @@ public static class SafetyMonitor
             {
                 float distMeters = MonsterLootHelper.DisplayToMeters(closestDist);
                 var name = MonsterLootHelper.GetMonsterDisplayName(closestThreat);
-                return new DangerReport(true, $"Hostile {name} nearby ({distMeters:0}m) - retreating to sub!", IsUrgentAttack: true);
+                return new DangerReport(true, $"Hostile {name} nearby ({distMeters:0}m) - retreating to sub!", IsUrgentAttack: true, Threat: closestThreat);
             }
         }
 

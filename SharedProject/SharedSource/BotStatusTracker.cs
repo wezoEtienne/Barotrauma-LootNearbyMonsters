@@ -23,14 +23,10 @@ public sealed class BotStatusEntry
     public required Character Bot { get; init; }
     public BotLootState State { get; set; } = BotLootState.Preparing;
     public string StatusText { get; set; } = "Starting...";
-    public string CurrentTargetName { get; set; } = "";
-    public float TargetDistanceMeters { get; set; } = -1f;
     public int MonstersLooted { get; set; }
     public int MonstersRemaining { get; set; }
-    public int ItemsLooted { get; set; }
     public string LastSpokenText { get; set; } = "";
     public double LastSpeakTime { get; set; } = -999;
-    public double LastUpdatedTime { get; set; }
     public double CompletedAtTime { get; set; } = -1;
 }
 
@@ -46,11 +42,7 @@ public static class BotStatusTracker
     {
         if (!Entries.TryGetValue(bot, out var entry))
         {
-            entry = new BotStatusEntry
-            {
-                Bot = bot,
-                LastUpdatedTime = Timing.TotalTime
-            };
+            entry = new BotStatusEntry { Bot = bot };
             Entries[bot] = entry;
         }
         return entry;
@@ -61,9 +53,7 @@ public static class BotStatusTracker
         BotLootState state,
         string statusText,
         bool speak = false,
-        bool urgent = false,
-        string? targetName = null,
-        float? distanceMeters = null)
+        bool urgent = false)
     {
         var entry = GetOrCreate(bot);
         var stateChanged = entry.State != state;
@@ -71,9 +61,6 @@ public static class BotStatusTracker
 
         entry.State = state;
         entry.StatusText = statusText;
-        entry.LastUpdatedTime = Timing.TotalTime;
-        if (targetName != null) entry.CurrentTargetName = targetName;
-        if (distanceMeters.HasValue) entry.TargetDistanceMeters = distanceMeters.Value;
 
         if (state == BotLootState.Completed && entry.CompletedAtTime < 0)
         {
@@ -86,24 +73,34 @@ public static class BotStatusTracker
 
         if (speak || stateChanged)
         {
-            TrySpeak(bot, entry, statusText, urgent || stateChanged || (textChanged && state == BotLootState.Retreating));
+            TrySpeak(bot, entry, statusText, urgent || stateChanged || (textChanged && state == BotLootState.Retreating),
+                always: state == BotLootState.Completed && stateChanged);
         }
     }
 
-    public static void ForceSpeak(Character bot, string text, bool urgent = false)
+    public static void ForceSpeak(Character bot, string text)
     {
         var entry = GetOrCreate(bot);
         entry.StatusText = text;
-        entry.LastUpdatedTime = Timing.TotalTime;
-        TrySpeak(bot, entry, text, urgent);
+        TrySpeak(bot, entry, text, urgent: false);
     }
 
-    private static void TrySpeak(Character bot, BotStatusEntry entry, string message, bool urgent)
+    /// <summary>
+    /// Says the text even right after another message, for results that must not get lost.
+    /// </summary>
+    public static void SpeakResult(Character bot, string text)
+    {
+        var entry = GetOrCreate(bot);
+        entry.StatusText = text;
+        TrySpeak(bot, entry, text, urgent: true, always: true);
+    }
+
+    private static void TrySpeak(Character bot, BotStatusEntry entry, string message, bool urgent, bool always = false)
     {
         if (bot.Removed || bot.IsDead || string.IsNullOrWhiteSpace(message)) return;
 
         var now = Timing.TotalTime;
-        var minInterval = urgent ? MinUrgentSpeakInterval : MinNormalSpeakInterval;
+        var minInterval = always ? 0.0 : urgent ? MinUrgentSpeakInterval : MinNormalSpeakInterval;
         if (!urgent && string.Equals(entry.LastSpokenText, message, StringComparison.Ordinal) && (now - entry.LastSpeakTime) < 12.0)
         {
             return;
