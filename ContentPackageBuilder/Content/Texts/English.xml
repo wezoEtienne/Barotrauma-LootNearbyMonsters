@@ -2,10 +2,10 @@
 <infotexts language="English" nowhitespace="false" translatedname="English">
   <ordername.lootnearbymonsters>Loot Nearby Monsters</ordername.lootnearbymonsters>
   <orderdescription.lootnearbymonsters>Equip diving gear, go outside and inside the sub to loot all dead monsters within the configured range, collect eggs and other loose items outside, then return and store everything.</orderdescription.lootnearbymonsters>
-  <orderdialog.lootnearbymonsters>On it! Preparing to loot nearby monsters.</orderdialog.lootnearbymonsters>
+  <orderdialog.lootnearbymonsters>Prepare to loot nearby monsters!</orderdialog.lootnearbymonsters>
   <orderdialogself.lootnearbymonsters>Preparing to loot nearby monsters.</orderdialogself.lootnearbymonsters>
   <ordername.lootwrecks>Loot Wrecks</ordername.lootwrecks>
   <orderdescription.lootwrecks>Equip diving gear, go into wrecks within the configured range, empty their cabinets and corpses, then return and store everything.</orderdescription.lootwrecks>
-  <orderdialog.lootwrecks>On it! Preparing to loot the wreck.</orderdialog.lootwrecks>
+  <orderdialog.lootwrecks>Prepare to loot the wreck!</orderdialog.lootwrecks>
   <orderdialogself.lootwrecks>Preparing to loot the wreck.</orderdialogself.lootwrecks>
 </infotexts>

@@ -47,32 +47,21 @@ public static class MonsterLootHelper
         return minDist;
     }
 
+    /// <summary>
+    /// Is the item, or anything it's stored in, ignored by order or otherwise off limits for the bot?
+    /// </summary>
     public static bool IsItemIgnored(Item? item, Character? bot)
     {
         if (item == null || item.Removed) return true;
 
-        // Walk up container chain so items inside an ignored locker/cabinet/crate are also ignored
-        var current = item;
-        var humanAI = bot?.AIController as HumanAIController;
-        int depth = 0;
-        while (current != null && depth++ < 8)
-        {
-            if (current.OrderedToBeIgnored)
-            {
-                return true;
-            }
-            // The game tags monster eggs as ignored by bots, but this order is meant to collect them
-            if (bot != null && !IsMonsterEgg(current) && current.IgnoreByAI(bot))
-            {
-                return true;
-            }
-            if (humanAI != null && humanAI.IgnoredItems.Contains(current))
-            {
-                return true;
-            }
-            current = current.Container;
-        }
-        return false;
+        // The game tags monster eggs as ignored by bots, but this order is meant to collect them: only respect the player's order
+        bool ignored = bot == null || IsMonsterEgg(item) ? item.OrderedToBeIgnored : !item.HasAccess(bot);
+        if (ignored) return true;
+
+        // Containers the bot recently failed to use, which HasAccess doesn't know about
+        if (bot?.AIController is HumanAIController humanAI && humanAI.IgnoredItems.Contains(item)) return true;
+
+        return item.Container != null && IsItemIgnored(item.Container, bot);
     }
 
     public static bool IsMonsterEgg(Item item) => EggIdentifiers.Contains(item.Prefab.Identifier);
@@ -189,7 +178,7 @@ public static class MonsterLootHelper
     {
         var result = new List<Item>();
         if (container.ParentInventory != null || !WreckContainerTags.Any(tag => container.HasTag(tag))) return result;
-        if (!container.HasAccess(bot) || IsItemIgnored(container, bot)) return result;
+        if (IsItemIgnored(container, bot)) return result;
 
         foreach (var component in container.GetComponents<ItemContainer>())
         {

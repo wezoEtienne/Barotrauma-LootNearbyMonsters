@@ -30,6 +30,8 @@ public partial class Plugin : IBarotraumaPlugin
         }
         ModConfig.Initialize(settingsService);
 
+        PluginServiceProvider.GetService<IAIObjectiveRegistrar>().RegisterObjectiveFactory(new LootObjectiveFactory());
+
         _harmony = new Harmony("com.wezoetienne.lootnearbymonsters");
         _harmony.PatchAll(typeof(Plugin).Assembly);
 

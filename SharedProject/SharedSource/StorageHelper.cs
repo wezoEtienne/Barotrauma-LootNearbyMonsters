@@ -63,11 +63,11 @@ public static class StorageHelper
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
             if (!item.HasTag(DivingSuitContainerTag)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
 
             var ic = item.GetComponent<ItemContainer>();
             if (ic == null || ic.Locked || ic.Inventory == null) continue;
             if (!ic.CanBeContained(suit)) continue;
+            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
             if (ic.IsFull) continue;
 
             float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
@@ -92,10 +92,10 @@ public static class StorageHelper
         foreach (var item in Item.ItemList)
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
             var ic = item.GetComponent<ItemContainer>();
             if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
             if (!ic.CanBeContained(tank)) continue;
+            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
 
             bool isRefiller = item.HasTag(OxygenRefillerTag) && tank.HasTag(RefillableTag);
             bool isTankShelf = item.HasTag(OxygenContainerTag);
@@ -126,10 +126,10 @@ public static class StorageHelper
         foreach (var item in Item.ItemList)
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
             var ic = item.GetComponent<ItemContainer>();
             if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
             if (!ic.CanBeContained(battery)) continue;
+            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
 
             bool isCharger = item.HasTag(BatteryChargerTag);
             bool isStorage = item.HasTag(SuppliesContainerTag) || item.HasTag(LockerTag) || item.HasTag(ContainerTag);
@@ -159,12 +159,12 @@ public static class StorageHelper
         foreach (var item in Item.ItemList)
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
             if (IsExcludedContainer(item)) continue;
 
             var ic = item.GetComponent<ItemContainer>();
             if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
             if (!ic.CanBeContained(scooter)) continue;
+            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
 
             bool isPreferred = item.IsContainerPreferred(ic, out _, out _, requireConditionRestriction: false) ||
                                scooter.IsContainerPreferred(ic, out _, out _, requireConditionRestriction: false);
@@ -199,7 +199,6 @@ public static class StorageHelper
             {
                 var vanillaContainer = suitableItem.GetComponent<ItemContainer>();
                 if (vanillaContainer != null && !vanillaContainer.Locked && !vanillaContainer.IsFull &&
-                    !MonsterLootHelper.IsItemIgnored(vanillaContainer.Item, bot) &&
                     vanillaContainer.Item.Submarine == sub && !IsExcludedContainer(vanillaContainer.Item) &&
                     vanillaContainer.CanBeContained(lootItem))
                 {
@@ -226,12 +225,12 @@ public static class StorageHelper
         foreach (var item in Item.ItemList)
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
             if (IsExcludedContainer(item)) continue;
 
             var ic = item.GetComponent<ItemContainer>();
             if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
             if (!ic.CanBeContained(itemToStore)) continue;
+            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
 
             bool isGeneral = GeneralStorageTags.Any(t => item.HasTag(new Identifier(t)));
             if (!isGeneral) continue;

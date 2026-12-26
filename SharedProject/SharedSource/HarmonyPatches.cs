@@ -6,30 +6,6 @@ namespace LootNearbyMonsters;
 [HarmonyPatch]
 public static class HarmonyPatches
 {
-    [HarmonyPatch(typeof(AIObjectiveManager), nameof(AIObjectiveManager.CreateObjective))]
-    [HarmonyPrefix]
-    public static bool CreateObjectivePrefix(
-        AIObjectiveManager __instance,
-        Order order,
-        float priorityModifier,
-        ref AIObjective? __result)
-    {
-        if (order == null || !Plugin.IsLootOrder(order.Identifier))
-        {
-            return true; // Run vanilla
-        }
-
-        // Locate the character owning this AIObjectiveManager
-        var character = __instance.HumanAIController?.Character;
-        if (character == null || character.Removed)
-        {
-            return true;
-        }
-
-        __result = new AIObjectiveLootNearbyMonsters(character, __instance, priorityModifier, order.Option, order.Identifier);
-        return false; // Skip vanilla
-    }
-
     [HarmonyPatch(typeof(AIObjectiveFindSafety), "GetPriority")]
     [HarmonyPostfix]
     public static void FindSafetyGetPriorityPostfix(AIObjectiveFindSafety __instance, ref float __result)
