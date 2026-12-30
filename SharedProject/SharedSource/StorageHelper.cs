@@ -259,23 +259,8 @@ public static class StorageHelper
         if (item == null || item.Removed || container?.Inventory == null || container.Locked) return false;
         if (!container.CanBeContained(item)) return false;
 
-        var prevInv = item.ParentInventory;
-        prevInv?.RemoveItem(item);
-
-        if (container.Inventory.TryPutItem(item, bot, createNetworkEvent: false))
-        {
-            return true;
-        }
-
-        // Restore if failed
-        if (prevInv is CharacterInventory ci)
-        {
-            ci.TryPutItem(item, bot, CharacterInventory.AnySlot, createNetworkEvent: false);
-        }
-        else
-        {
-            prevInv?.TryPutItem(item, bot, createNetworkEvent: false);
-        }
-        return false;
+        // Takes the item out of the previous inventory by itself, and only if it fits. Don't remove it beforehand:
+        // in multiplayer the other players would not be told that it left that inventory.
+        return container.Inventory.TryPutItem(item, bot);
     }
 }

@@ -505,8 +505,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 BotStatusTracker.UpdateStatus(character, BotLootState.Preparing, $"Grabbing spare oxygen tank ({bestSpare.ConditionPercentage:0}%)", speak: false);
                 if (WalkToItemAndPickup(bestSpare, deltaTime))
                 {
-                    bestSpare.ParentInventory?.RemoveItem(bestSpare);
-                    character.Inventory.TryPutItem(bestSpare, character, CharacterInventory.AnySlot, createNetworkEvent: false);
+                    character.Inventory.TryPutItem(bestSpare, character, CharacterInventory.AnySlot);
                     SetGearStep(GearStep.Scooter);
                 }
                 break;
@@ -535,8 +534,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 BotStatusTracker.UpdateStatus(character, BotLootState.Preparing, "Picking up underwater scooter", speak: true);
                 if (WalkToItemAndPickup(bestScooter, deltaTime))
                 {
-                    bestScooter.ParentInventory?.RemoveItem(bestScooter);
-                    character.Inventory.TryPutItem(bestScooter, character, CharacterInventory.AnySlot, createNetworkEvent: false);
+                    character.Inventory.TryPutItem(bestScooter, character, CharacterInventory.AnySlot);
                     SetGearStep(GearStep.ScooterBattery);
                 }
                 break;
@@ -619,8 +617,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
                 BotStatusTracker.UpdateStatus(character, BotLootState.Preparing, $"Grabbing spare battery ({bestSpare.ConditionPercentage:0}%)", speak: false);
                 if (WalkToItemAndPickup(bestSpare, deltaTime))
                 {
-                    bestSpare.ParentInventory?.RemoveItem(bestSpare);
-                    character.Inventory.TryPutItem(bestSpare, character, CharacterInventory.AnySlot, createNetworkEvent: false);
+                    character.Inventory.TryPutItem(bestSpare, character, CharacterInventory.AnySlot);
                     SetGearStep(GearStep.Done);
                 }
                 break;
@@ -720,33 +717,10 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
     }
 
     private void InsertTankIntoSuit(Item newTank, Item suit) =>
-        SwapContained(newTank, suit, EquipmentHelper.GetOxygenTankInSuit(suit));
+        EquipmentHelper.SwapContained(character, newTank, suit, EquipmentHelper.GetOxygenTankInSuit(suit));
 
     private void InsertBatteryIntoScooter(Item newBattery, Item scooter) =>
-        SwapContained(newBattery, scooter, EquipmentHelper.GetBatteryInItem(scooter));
-
-    /// <summary>
-    /// Puts the new item in the holder. The old one goes to the bot's inventory, or where the new one was if there is no room.
-    /// </summary>
-    private void SwapContained(Item newItem, Item holder, Item? oldItem)
-    {
-        if (holder.OwnInventory == null) return;
-        var source = newItem.ParentInventory;
-        bool dropped = false;
-        if (oldItem != null && !character.Inventory.TryPutItem(oldItem, character, CharacterInventory.AnySlot))
-        {
-            oldItem.Drop(character);
-            dropped = true;
-        }
-        if (!holder.OwnInventory.TryPutItem(newItem, character))
-        {
-            if (oldItem != null) holder.OwnInventory.TryPutItem(oldItem, character);
-        }
-        else if (dropped)
-        {
-            source?.TryPutItem(oldItem, character);
-        }
-    }
+        EquipmentHelper.SwapContained(character, newBattery, scooter, EquipmentHelper.GetBatteryInItem(scooter));
 
     /// <summary>
     /// Travel with the game's own go-to objective: it handles pathing in and around the sub, caves, doors and the scooter.
@@ -1494,7 +1468,7 @@ public sealed class AIObjectiveLootNearbyMonsters : AIObjective
         bool carried = fresh.GetRootInventoryOwner() == character;
         if (!carried && !WalkToItemAndPickup(fresh, deltaTime)) return false;
 
-        SwapContained(fresh, holder, current);
+        EquipmentHelper.SwapContained(character, fresh, holder, current);
         return true;
     }
 

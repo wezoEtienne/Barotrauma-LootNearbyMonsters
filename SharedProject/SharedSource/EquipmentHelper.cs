@@ -395,30 +395,33 @@ public static class EquipmentHelper
         var bestSpare = spareTanks.FirstOrDefault(t => t.ConditionPercentage > (currentTank?.ConditionPercentage ?? 0f) + 15f && t.ConditionPercentage >= 25f);
         if (bestSpare == null) return false;
 
-        if (currentTank != null)
+        return SwapContained(bot, bestSpare, suit, currentTank);
+    }
+
+    /// <summary>
+    /// Puts the new item in the holder. The old one goes to the bot's inventory, or where the new one was if there is no room.
+    /// </summary>
+    public static bool SwapContained(Character bot, Item newItem, Item holder, Item? oldItem)
+    {
+        if (holder.OwnInventory == null) return false;
+        var source = newItem.ParentInventory;
+        bool dropped = false;
+        if (oldItem != null && !bot.Inventory.TryPutItem(oldItem, bot, CharacterInventory.AnySlot))
         {
-            suit.OwnInventory.RemoveItem(currentTank);
-            bestSpare.ParentInventory?.RemoveItem(bestSpare);
-            if (!suit.OwnInventory.TryPutItem(bestSpare, bot, createNetworkEvent: false))
-            {
-                // Restore on failure
-                suit.OwnInventory.TryPutItem(currentTank, bot, createNetworkEvent: false);
-                bot.Inventory.TryPutItem(bestSpare, bot, CharacterInventory.AnySlot, createNetworkEvent: false);
-                return false;
-            }
-            bot.Inventory.TryPutItem(currentTank, bot, CharacterInventory.AnySlot, createNetworkEvent: false);
-            return true;
+            oldItem.Drop(bot);
+            dropped = true;
         }
-        else
+        if (!holder.OwnInventory.TryPutItem(newItem, bot))
         {
-            bestSpare.ParentInventory?.RemoveItem(bestSpare);
-            if (suit.OwnInventory.TryPutItem(bestSpare, bot, createNetworkEvent: false))
-            {
-                return true;
-            }
-            bot.Inventory.TryPutItem(bestSpare, bot, CharacterInventory.AnySlot, createNetworkEvent: false);
+            if (oldItem != null) holder.OwnInventory.TryPutItem(oldItem, bot);
             return false;
         }
+        if (dropped)
+        {
+            // The slots are needed when the new item came from the bot's own inventory
+            source?.TryPutItem(oldItem, bot, CharacterInventory.AnySlot);
+        }
+        return true;
     }
 
     public static void UnequipScooter(Character bot, Item? scooter)
@@ -427,7 +430,7 @@ public static class EquipmentHelper
         if (bot.HasEquippedItem(scooter, InvSlotType.RightHand | InvSlotType.LeftHand))
         {
             // Move scooter to inventory bag/general slot
-            bot.Inventory.TryPutItem(scooter, bot, new List<InvSlotType> { InvSlotType.Any }, createNetworkEvent: false);
+            bot.Inventory.TryPutItem(scooter, bot, CharacterInventory.AnySlot);
         }
     }
 }
