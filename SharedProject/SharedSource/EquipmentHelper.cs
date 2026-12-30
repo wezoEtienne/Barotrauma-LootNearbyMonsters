@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
@@ -7,59 +8,152 @@ using Microsoft.Xna.Framework;
 
 namespace LootNearbyMonsters;
 
+/// <summary>
+/// Finds and handles the gear for a trip: the diving suit, oxygen tanks, the scooter and batteries.
+/// </summary>
 public static class EquipmentHelper
 {
-    public static readonly Identifier DivingSuitTag = new("deepdiving");
-    public static readonly Identifier OxygenSourceTag = new("oxygensource");
-    public static readonly Identifier ScooterTag = new("scooter");
-    public static readonly Identifier BatteryTag = new("mobilebattery");
-    public static readonly Identifier BatteryChargerTag = new("batterycellrecharger");
+    private static readonly Identifier DivingSuitTag = new("deepdiving");
+    private static readonly Identifier OxygenSourceTag = new("oxygensource");
+    private static readonly Identifier ScooterTag = new("scooter");
+    private static readonly Identifier BatteryTag = new("mobilebattery");
+    private static readonly Identifier MobileContainerTag = new("mobilecontainer");
 
-    public static float GetRequiredDepthForTarget(Character bot, Submarine? mainSub, float lootRangeMeters, IEnumerable<Entity> targets)
+    private static readonly Identifier[] UsefulOutsideTags =
     {
-        float required = 0f;
-        if (Level.Loaded != null)
-        {
-            required = Math.Max(required, Level.Loaded.GetRealWorldDepth(bot.WorldPosition.Y));
-            if (mainSub != null)
-            {
-                required = Math.Max(required, Level.Loaded.GetRealWorldDepth(mainSub.WorldPosition.Y));
-            }
-            // Add margin for going below the sub to loot monsters
-            required += Math.Min(lootRangeMeters * 0.5f, 200f);
+        new("weapon"), new("gun"), new("handheldammo"), new("medical"), new("diving"), new("mobileradio"),
+        new("handlocker"), DivingSuitTag, OxygenSourceTag, ScooterTag, BatteryTag
+    };
 
-            foreach (var target in targets)
-            {
-                required = Math.Max(required, Level.Loaded.GetRealWorldDepth(target.WorldPosition.Y) + 50f);
-            }
-        }
-        return Math.Max(1000f, required);
+    private static readonly Identifier[] StorageTags =
+    {
+        new("container"), new("locker"), new("crate"), new("suppliescontainer"),
+        new("oxygentankcontainer"), new("oxygentankrefiller"), new("batterycellrecharger")
+    };
+
+    private const float MinRequiredDepth = 1000f;
+    private const float TargetDepthMargin = 50f;
+    private const float MaxDepthMarginBelowSub = 200f;
+    private const float MinSuitCondition = 15f;
+    // How much a gear item loses in the ranking for every unit of distance to the bot
+    private const float DistancePenalty = 0.05f;
+
+    // ------------------------------------------------------------------
+    // SEARCHING FOR GEAR
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// All items with the tag that the bot carries itself or may take from a friendly sub.
+    /// </summary>
+    private static IEnumerable<Item> FindAvailableGear(Character bot, Identifier tag, ISet<Item> exclude)
+    {
+        return Item.ItemList.Where(item =>
+            item != null && !item.Removed && item.HasTag(tag) &&
+            !exclude.Contains(item) &&
+            !IsInInventoryOfSomeoneElse(item, bot) &&
+            (item.Submarine == null ? IsInOwnSlots(item, bot) : IsInFriendlySub(item.Submarine, bot)) &&
+            !MonsterLootHelper.IsItemIgnored(item, bot));
     }
 
-    public static float GetSuitPressureProtection(Item? suit)
+    private static bool IsInOwnSlots(Item item, Character bot) => item.ParentInventory?.Owner == bot;
+
+    private static bool IsInInventoryOfSomeoneElse(Item item, Character bot) =>
+        item.ParentInventory is CharacterInventory inventory && inventory.Owner != bot;
+
+    private static bool IsInFriendlySub(Submarine sub, Character bot)
     {
-        if (suit == null || suit.Removed || suit.Condition <= 0f) return 0f;
-        float best = 0f;
+        if (sub == Submarine.MainSub) return true;
+        return sub.TeamID == bot.TeamID && sub.Info != null && !sub.Info.IsOutpost;
+    }
 
-        var wearable = suit.GetComponent<Wearable>();
-        if (wearable != null && wearable.PressureProtection > best)
+    /// <summary>
+    /// Only take tanks and batteries out of storage or the bot's own bag, not out of devices, tools, suits or someone else's bag.
+    /// </summary>
+    private static bool CanTakeFromContainer(Item item, Character bot)
+    {
+        var container = item.Container;
+        if (container == null) return true;
+        if (item.GetRootInventoryOwner() is Character owner)
         {
-            best = wearable.PressureProtection;
+            return owner == bot && container.HasTag(MobileContainerTag);
         }
+        return StorageTags.Any(tag => container.HasTag(tag));
+    }
 
-        // Check OnWearing status effects (vanilla diving suits define PressureProtection here!)
+    /// <summary>
+    /// Better items score higher, closer ones a bit higher, and those the bot already carries get a bonus.
+    /// </summary>
+    private static float ScoreGear(Item item, Character bot, float quality, float carriedBonus)
+    {
+        float distance = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
+        return quality - distance * DistancePenalty + (IsInOwnSlots(item, bot) ? carriedBonus : 0f);
+    }
+
+    public static Item? FindBestOxygenTank(Character bot, float minConditionPercent, ISet<Item> exclude) =>
+        FindFullest(bot, OxygenSourceTag, minConditionPercent, exclude);
+
+    public static Item? FindBestBattery(Character bot, float minConditionPercent, ISet<Item> exclude) =>
+        FindFullest(bot, BatteryTag, minConditionPercent, exclude);
+
+    private static Item? FindFullest(Character bot, Identifier tag, float minConditionPercent, ISet<Item> exclude)
+    {
+        return FindAvailableGear(bot, tag, exclude)
+            .Where(item => item.ConditionPercentage >= minConditionPercent && CanTakeFromContainer(item, bot))
+            .MaxBy(item => ScoreGear(item, bot, quality: item.ConditionPercentage * 5f, carriedBonus: 1000f));
+    }
+
+    /// <summary>
+    /// The fullest of the nearby items that is clearly better than the current one. "find" gets the minimum condition.
+    /// </summary>
+    public static Item? FindFresher(Item? current, Func<float, Item?> find)
+    {
+        float currentPercent = current?.ConditionPercentage ?? 0f;
+        foreach (float minPercent in new[] { 95f, 75f, 50f, 25f })
+        {
+            if (minPercent < currentPercent + 5f) break;
+            if (find(minPercent) is { } fresher) return fresher;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------------
+    // DIVING SUIT
+    // ------------------------------------------------------------------
+
+    /// <summary>
+    /// The depth the suit has to withstand, with a margin for swimming below the sub and the targets.
+    /// </summary>
+    public static float GetRequiredDepth(Character bot, Submarine mainSub, float lootRangeMeters, IEnumerable<Entity> targets)
+    {
+        var level = Level.Loaded;
+        if (level == null) return MinRequiredDepth;
+
+        float startDepth = Math.Max(0f, Math.Max(
+            level.GetRealWorldDepth(bot.WorldPosition.Y),
+            level.GetRealWorldDepth(mainSub.WorldPosition.Y)));
+        float required = startDepth + Math.Min(lootRangeMeters * 0.5f, MaxDepthMarginBelowSub);
+
+        foreach (var target in targets)
+        {
+            required = Math.Max(required, level.GetRealWorldDepth(target.WorldPosition.Y) + TargetDepthMargin);
+        }
+        return Math.Max(MinRequiredDepth, required);
+    }
+
+    private static float GetSuitPressureProtection(Item suit)
+    {
+        float best = Math.Max(0f, suit.GetComponent<Wearable>()?.PressureProtection ?? 0f);
+
+        // Vanilla diving suits define the protection in their OnWearing status effects
         foreach (var effect in suit.GetStatusEffectsOfType(ActionType.OnWearing))
         {
             if (effect.PropertyEffects == null) continue;
-            foreach (var pe in effect.PropertyEffects)
+            foreach (var (propertyName, value) in effect.PropertyEffects)
             {
-                if (string.Equals(pe.propertyName.Value, "PressureProtection", StringComparison.OrdinalIgnoreCase))
+                if (!string.Equals(propertyName.Value, "PressureProtection", StringComparison.OrdinalIgnoreCase)) continue;
+                if (float.TryParse(value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out float protection))
                 {
-                    if (float.TryParse(pe.value?.ToString(), System.Globalization.NumberStyles.Float,
-                        System.Globalization.CultureInfo.InvariantCulture, out float val))
-                    {
-                        if (val > best) best = val;
-                    }
+                    best = Math.Max(best, protection);
                 }
             }
         }
@@ -69,126 +163,142 @@ public static class EquipmentHelper
 
     public static bool IsSuitSuitableForDepth(Item? suit, float requiredDepth, Character bot)
     {
-        if (suit == null || suit.Removed || suit.Condition <= 15f) return false;
-        if (!suit.HasTag(DivingSuitTag)) return false;
+        if (suit == null || suit.Removed || suit.Condition <= MinSuitCondition || !suit.HasTag(DivingSuitTag)) return false;
 
-        // First rely on Barotrauma's built-in depth check if it passes
-        if (AIObjectiveFindDivingGear.IsSuitablePressureProtection(suit, DivingSuitTag, bot))
-        {
-            float protection = GetSuitPressureProtection(suit);
-            // If we could read explicit pressure protection, verify against target monster depth too
-            if (protection <= 0f || protection >= requiredDepth)
-            {
-                return true;
-            }
-        }
+        float protection = GetSuitPressureProtection(suit);
+        if (protection >= requiredDepth) return true;
 
-        return GetSuitPressureProtection(suit) >= requiredDepth;
+        // Only trust the game's own check, which doesn't know the depth of the targets, if the protection is unknown
+        return protection <= 0f && AIObjectiveFindDivingGear.IsSuitablePressureProtection(suit, DivingSuitTag, bot);
     }
 
     public static Item? GetEquippedDivingSuit(Character bot)
     {
         var item = bot.Inventory?.GetItemInLimbSlot(InvSlotType.OuterClothes);
-        if (item != null && !item.Removed && item.HasTag(DivingSuitTag))
-        {
-            return item;
-        }
-        return null;
+        return item != null && !item.Removed && item.HasTag(DivingSuitTag) ? item : null;
     }
 
-    public static Item? FindBestDivingSuit(Character bot, Submarine? sub, float requiredDepth, ISet<Item>? exclude = null)
+    /// <summary>
+    /// The best suit for the depth, or the best of the others if none is suitable.
+    /// </summary>
+    public static Item? FindBestDivingSuit(Character bot, float requiredDepth, ISet<Item> exclude)
     {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
         Item? bestSuitable = null;
         float bestSuitableScore = float.MinValue;
         Item? bestFallback = null;
         float bestFallbackScore = float.MinValue;
 
-        foreach (var item in Item.ItemList)
+        foreach (var suit in FindAvailableGear(bot, DivingSuitTag, exclude))
         {
-            if (item == null || item.Removed || item.Condition <= 15f) continue;
-            if (exclude != null && exclude.Contains(item)) continue;
-            if (!item.HasTag(DivingSuitTag)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-            if (item.ParentInventory is CharacterInventory ci && ci.Owner != bot) continue;
-            if (item.Submarine != null && !MonsterLootHelper.IsSubInventoryFriendly(item, bot)) continue;
-            if (item.Submarine == null && item.ParentInventory?.Owner != bot) continue;
+            if (suit.Condition <= MinSuitCondition) continue;
 
-            float prot = GetSuitPressureProtection(item);
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = prot * 0.5f + item.ConditionPercentage * 2f - dist * 0.05f;
-            if (item.ParentInventory?.Owner == bot) score += 10000f;
+            float protection = GetSuitPressureProtection(suit);
+            float score = ScoreGear(suit, bot, quality: protection * 0.5f + suit.ConditionPercentage * 2f, carriedBonus: 10000f);
+            bool withstandsDepth = protection >= requiredDepth;
 
-            if (prot >= requiredDepth || AIObjectiveFindDivingGear.IsSuitablePressureProtection(item, DivingSuitTag, bot))
+            if (withstandsDepth || AIObjectiveFindDivingGear.IsSuitablePressureProtection(suit, DivingSuitTag, bot))
             {
-                if (prot >= requiredDepth) score += 5000f;
+                if (withstandsDepth) score += 5000f;
                 if (score > bestSuitableScore)
                 {
                     bestSuitableScore = score;
-                    bestSuitable = item;
+                    bestSuitable = suit;
                 }
             }
             else if (score > bestFallbackScore)
             {
                 bestFallbackScore = score;
-                bestFallback = item;
+                bestFallback = suit;
             }
         }
 
         return bestSuitable ?? bestFallback;
     }
 
-    public static Item? GetOxygenTankInSuit(Item? suit)
+    // ------------------------------------------------------------------
+    // SCOOTER
+    // ------------------------------------------------------------------
+    public static Item? GetOwnedScooter(Character bot) => GetCarriedItems(bot).FirstOrDefault(item => item.HasTag(ScooterTag));
+
+    public static Item? FindBestScooter(Character bot, ISet<Item> exclude)
     {
-        if (suit?.OwnInventory == null) return null;
-        foreach (var item in suit.OwnInventory.GetAllItems(checkForDuplicates: false))
-        {
-            if (item != null && !item.Removed && item.HasTag(OxygenSourceTag))
+        return FindAvailableGear(bot, ScooterTag, exclude)
+            .MaxBy(scooter =>
             {
-                return item;
-            }
-        }
-        return null;
+                float batteryPercent = GetBatteryInItem(scooter)?.ConditionPercentage ?? 0f;
+                return ScoreGear(scooter, bot, quality: batteryPercent * 2f, carriedBonus: 10000f);
+            });
     }
+
+    public static bool IsHoldingScooter(Character bot)
+    {
+        return GetOwnedScooter(bot) is { } scooter && bot.HasEquippedItem(scooter, InvSlotType.RightHand | InvSlotType.LeftHand);
+    }
+
+    /// <summary>
+    /// Moves the scooter from the bot's hands to its general slots.
+    /// </summary>
+    public static void UnequipScooter(Character bot)
+    {
+        if (IsHoldingScooter(bot))
+        {
+            InventoryHelper.TryPutInOwnSlots(bot, GetOwnedScooter(bot)!);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // TANKS AND BATTERIES THE BOT HAS
+    // ------------------------------------------------------------------
+    private static IEnumerable<Item> GetCarriedItems(Character bot) => GetItems(bot.Inventory);
+
+    private static IEnumerable<Item> GetItems(Inventory? inventory)
+    {
+        return inventory?.GetAllItems(checkForDuplicates: false).Where(item => item != null && !item.Removed)
+               ?? Enumerable.Empty<Item>();
+    }
+
+    public static Item? GetOxygenTankInSuit(Item? suit) =>
+        GetItems(suit?.OwnInventory).FirstOrDefault(item => item.HasTag(OxygenSourceTag));
+
+    public static Item? GetBatteryInItem(Item? holder) =>
+        GetItems(holder?.OwnInventory).FirstOrDefault(item => item.HasTag(BatteryTag));
 
     public static List<Item> GetSpareOxygenTanks(Character bot, Item? equippedSuit, bool includeEmpty = false)
     {
-        var tanks = new List<Item>();
-        if (bot?.Inventory == null) return tanks;
+        return GetCarriedItems(bot)
+            .Where(item => item != equippedSuit && item.HasTag(OxygenSourceTag) && (includeEmpty || item.ConditionPercentage > 1f))
+            .ToList();
+    }
 
-        foreach (var item in bot.Inventory.GetAllItems(checkForDuplicates: false))
-        {
-            if (item == null || item.Removed || item == equippedSuit) continue;
-            if (item.HasTag(OxygenSourceTag) && (includeEmpty || item.ConditionPercentage > 1f))
-            {
-                tanks.Add(item);
-            }
-        }
-        return tanks;
+    public static List<Item> GetSpareBatteries(Character bot, Item? scooter)
+    {
+        return GetCarriedItems(bot)
+            .Where(item => item.Container != scooter && item.HasTag(BatteryTag))
+            .ToList();
     }
 
     public static float GetBestAvailableOxygenPercent(Character bot, Item? equippedSuit)
     {
-        float best = 0f;
-        var inSuit = GetOxygenTankInSuit(equippedSuit);
-        if (inSuit != null)
-        {
-            best = Math.Max(best, inSuit.ConditionPercentage);
-        }
-        foreach (var tank in GetSpareOxygenTanks(bot, equippedSuit))
-        {
-            best = Math.Max(best, tank.ConditionPercentage);
-        }
-        return best;
+        float inSuit = GetOxygenTankInSuit(equippedSuit)?.ConditionPercentage ?? 0f;
+        return GetSpareOxygenTanks(bot, equippedSuit)
+            .Select(tank => tank.ConditionPercentage)
+            .Append(inSuit)
+            .Max();
     }
 
-    private static readonly Identifier[] UsefulOutsideTags =
+    /// <summary>
+    /// The spares to put away. Between two trips the best one stays with the bot if it's still good enough to take along.
+    /// The most used ones come first, so that they get the free refiller and charger slots.
+    /// </summary>
+    public static List<Item> GetSparesToStore(List<Item> spares, bool goingBackOut, float minConditionPercentToKeep)
     {
-        new("weapon"), new("gun"), new("handheldammo"), new("medical"), new("diving"), new("mobileradio"),
-        new("handlocker"), DivingSuitTag, OxygenSourceTag, ScooterTag, BatteryTag
-    };
+        var sorted = spares.OrderBy(i => i.ConditionPercentage).ToList();
+        if (goingBackOut && sorted.Count > 0 && sorted[^1].ConditionPercentage >= minConditionPercentToKeep)
+        {
+            sorted.RemoveAt(sorted.Count - 1);
+        }
+        return sorted;
+    }
 
     /// <summary>
     /// Things like tools, in the hands or the general slots, that only take up space outside. Worn items and bag contents stay.
@@ -210,190 +320,20 @@ public static class EquipmentHelper
         return result;
     }
 
-    private static readonly Identifier[] StorageTags =
-    {
-        new("container"), new("locker"), new("crate"), new("suppliescontainer"),
-        new("oxygentankcontainer"), new("oxygentankrefiller"), BatteryChargerTag
-    };
+    // ------------------------------------------------------------------
+    // SWAPPING TANKS AND BATTERIES
+    // ------------------------------------------------------------------
 
     /// <summary>
-    /// Only take tanks and batteries out of storage or the bot's own bag, not out of devices, tools, suits or someone else's bag.
+    /// Replaces the tank in the suit with the fullest spare, if that is clearly fuller.
     /// </summary>
-    private static bool CanTakeFromContainer(Item item, Character bot)
-    {
-        var container = item.Container;
-        if (container == null) return true;
-        if (item.GetRootInventoryOwner() is Character owner)
-        {
-            return owner == bot && container.HasTag(new Identifier("mobilecontainer"));
-        }
-        return StorageTags.Any(tag => container.HasTag(tag));
-    }
-
-    /// <summary>
-    /// The fullest of the nearby items that is clearly better than the current one. "find" gets the minimum condition.
-    /// </summary>
-    public static Item? FindFresher(Item? current, Func<float, Item?> find)
-    {
-        float currentPercent = current?.ConditionPercentage ?? 0f;
-        foreach (float minPercent in new[] { 95f, 75f, 50f, 25f })
-        {
-            if (minPercent < currentPercent + 5f) break;
-            if (find(minPercent) is { } fresher) return fresher;
-        }
-        return null;
-    }
-
-    public static Item? FindBestOxygenTank(Character bot, float minConditionPercent, ISet<Item>? exclude = null)
-    {
-        Item? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed) continue;
-            if (exclude != null && exclude.Contains(item)) continue;
-            if (!item.HasTag(OxygenSourceTag)) continue;
-            if (item.ConditionPercentage < minConditionPercent) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-            if (item.ParentInventory is CharacterInventory ci && ci.Owner != bot) continue;
-            if (item.Submarine == null && item.ParentInventory?.Owner != bot) continue;
-            if (item.Submarine != null && !MonsterLootHelper.IsSubInventoryFriendly(item, bot)) continue;
-
-            if (!CanTakeFromContainer(item, bot)) continue;
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = item.ConditionPercentage * 5f - dist * 0.05f;
-            if (item.ParentInventory?.Owner == bot) score += 1000f;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = item;
-            }
-        }
-
-        return best;
-    }
-
-    public static Item? GetOwnedScooter(Character bot)
-    {
-        if (bot?.Inventory == null) return null;
-        return bot.Inventory.GetAllItems(checkForDuplicates: false)
-            .FirstOrDefault(i => i != null && !i.Removed && i.HasTag(ScooterTag));
-    }
-
-    public static Item? FindBestScooter(Character bot, ISet<Item>? exclude = null)
-    {
-        Item? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || !item.HasTag(ScooterTag)) continue;
-            if (exclude != null && exclude.Contains(item)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-            if (item.ParentInventory is CharacterInventory ci && ci.Owner != bot) continue;
-            if (item.Submarine == null && item.ParentInventory?.Owner != bot) continue;
-            if (item.Submarine != null && !MonsterLootHelper.IsSubInventoryFriendly(item, bot)) continue;
-
-            float batteryPct = GetBatteryInItem(item)?.ConditionPercentage ?? 0f;
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = batteryPct * 2f - dist * 0.05f;
-            if (item.ParentInventory?.Owner == bot) score += 10000f;
-
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = item;
-            }
-        }
-        return best;
-    }
-
-    public static Item? GetBatteryInItem(Item? containerItem)
-    {
-        if (containerItem?.OwnInventory == null) return null;
-        foreach (var item in containerItem.OwnInventory.GetAllItems(checkForDuplicates: false))
-        {
-            if (item != null && !item.Removed && item.HasTag(BatteryTag))
-            {
-                return item;
-            }
-        }
-        return null;
-    }
-
-    public static List<Item> GetSpareBatteries(Character bot, Item? scooter)
-    {
-        var list = new List<Item>();
-        if (bot?.Inventory == null) return list;
-
-        foreach (var item in bot.Inventory.GetAllItems(checkForDuplicates: false))
-        {
-            if (item == null || item.Removed) continue;
-            if (item.Container == scooter) continue;
-            if (item.HasTag(BatteryTag))
-            {
-                list.Add(item);
-            }
-        }
-        return list;
-    }
-
-    /// <summary>
-    /// The spares to put away. Between two trips the best one stays with the bot if it's still good enough to take along.
-    /// The most used ones come first, so that they get the free refiller and charger slots.
-    /// </summary>
-    public static List<Item> GetSparesToStore(List<Item> spares, bool goingBackOut, float minConditionPercentToKeep)
-    {
-        var sorted = spares.OrderBy(i => i.ConditionPercentage).ToList();
-        if (goingBackOut && sorted.Count > 0 && sorted[^1].ConditionPercentage >= minConditionPercentToKeep)
-        {
-            sorted.RemoveAt(sorted.Count - 1);
-        }
-        return sorted;
-    }
-
-    public static Item? FindBestBattery(Character bot, float minConditionPercent, ISet<Item>? exclude = null)
-    {
-        Item? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || !item.HasTag(BatteryTag)) continue;
-            if (exclude != null && exclude.Contains(item)) continue;
-            if (item.ConditionPercentage < minConditionPercent) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-            if (item.ParentInventory is CharacterInventory ci && ci.Owner != bot) continue;
-            if (item.Submarine == null && item.ParentInventory?.Owner != bot) continue;
-            if (item.Submarine != null && !MonsterLootHelper.IsSubInventoryFriendly(item, bot)) continue;
-
-            if (!CanTakeFromContainer(item, bot)) continue;
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = item.ConditionPercentage * 5f - dist * 0.05f;
-            if (item.ParentInventory?.Owner == bot) score += 1000f;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = item;
-            }
-        }
-
-        return best;
-    }
-
     public static bool TryAutoSwapOxygenTank(Character bot, Item suit)
     {
-        if (suit?.OwnInventory == null || bot?.Inventory == null) return false;
         var currentTank = GetOxygenTankInSuit(suit);
-        var spareTanks = GetSpareOxygenTanks(bot, suit)
-            .OrderByDescending(t => t.ConditionPercentage)
-            .ToList();
+        float currentPercent = currentTank?.ConditionPercentage ?? 0f;
 
-        var bestSpare = spareTanks.FirstOrDefault(t => t.ConditionPercentage > (currentTank?.ConditionPercentage ?? 0f) + 15f && t.ConditionPercentage >= 25f);
-        if (bestSpare == null) return false;
+        var bestSpare = GetSpareOxygenTanks(bot, suit).MaxBy(tank => tank.ConditionPercentage);
+        if (bestSpare == null || bestSpare.ConditionPercentage < 25f || bestSpare.ConditionPercentage <= currentPercent + 15f) return false;
 
         return SwapContained(bot, bestSpare, suit, currentTank);
     }
@@ -404,9 +344,10 @@ public static class EquipmentHelper
     public static bool SwapContained(Character bot, Item newItem, Item holder, Item? oldItem)
     {
         if (holder.OwnInventory == null) return false;
+
         var source = newItem.ParentInventory;
         bool dropped = false;
-        if (oldItem != null && !bot.Inventory.TryPutItem(oldItem, bot, CharacterInventory.AnySlot))
+        if (oldItem != null && !InventoryHelper.TryPutInOwnSlots(bot, oldItem))
         {
             oldItem.Drop(bot);
             dropped = true;
@@ -422,15 +363,5 @@ public static class EquipmentHelper
             source?.TryPutItem(oldItem, bot, CharacterInventory.AnySlot);
         }
         return true;
-    }
-
-    public static void UnequipScooter(Character bot, Item? scooter)
-    {
-        if (bot?.Inventory == null || scooter == null || scooter.Removed) return;
-        if (bot.HasEquippedItem(scooter, InvSlotType.RightHand | InvSlotType.LeftHand))
-        {
-            // Move scooter to inventory bag/general slot
-            bot.Inventory.TryPutItem(scooter, bot, CharacterInventory.AnySlot);
-        }
     }
 }

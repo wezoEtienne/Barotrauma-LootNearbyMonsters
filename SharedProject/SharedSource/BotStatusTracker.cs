@@ -34,6 +34,8 @@ public static class BotStatusTracker
 {
     private const double MinNormalSpeakInterval = 3.0;
     private const double MinUrgentSpeakInterval = 1.5;
+    // Before the bot may say the same thing again
+    private const double SameTextInterval = 12.0;
     private const double CompletedDisplaySeconds = 20.0;
 
     private static readonly Dictionary<Character, BotStatusEntry> Entries = new();
@@ -78,7 +80,7 @@ public static class BotStatusTracker
         }
     }
 
-    public static void ForceSpeak(Character bot, string text)
+    public static void Speak(Character bot, string text)
     {
         var entry = GetOrCreate(bot);
         entry.StatusText = text;
@@ -101,7 +103,7 @@ public static class BotStatusTracker
 
         var now = Timing.TotalTime;
         var minInterval = always ? 0.0 : urgent ? MinUrgentSpeakInterval : MinNormalSpeakInterval;
-        if (!urgent && string.Equals(entry.LastSpokenText, message, StringComparison.Ordinal) && (now - entry.LastSpeakTime) < 12.0)
+        if (!urgent && string.Equals(entry.LastSpokenText, message, StringComparison.Ordinal) && (now - entry.LastSpeakTime) < SameTextInterval)
         {
             return;
         }

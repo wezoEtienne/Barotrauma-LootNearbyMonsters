@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Linq;
 using Barotrauma;
 using Barotrauma.Items.Components;
@@ -7,6 +6,9 @@ using Microsoft.Xna.Framework;
 
 namespace LootNearbyMonsters;
 
+/// <summary>
+/// Chooses the containers on the sub in which the bot puts away its loot and gear.
+/// </summary>
 public static class StorageHelper
 {
     public sealed record StorageLocation(string ContainerName, string RoomName)
@@ -28,236 +30,197 @@ public static class StorageHelper
     private static readonly Identifier MedicalTag = new("medical");
     private static readonly Identifier BloodPackTag = new("bloodpack");
 
-    private static readonly HashSet<string> GeneralStorageTags = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Identifier[] GeneralStorageTags =
     {
-        "container", "locker", "crate", "cabinet", "suppliescontainer", "medcontainer", "toxcontainer", "securecontainer"
+        ContainerTag, LockerTag, new("crate"), new("cabinet"), SuppliesContainerTag, MedContainerTag,
+        new("toxcontainer"), new("securecontainer")
     };
 
-    private static readonly HashSet<string> ExcludedContainerTags = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Identifier[] ExcludedContainerTags =
     {
-        "reactor", "junctionbox", "fabricator", "deconstructor", "medicalfabricator",
-        "railgunammocontainer", "ammoboxcontainer", "depthchargeloader", "turret",
-        "divingsuitcontainer", "oxygentankrefiller", "batterycellrecharger"
+        new("reactor"), new("junctionbox"), new("fabricator"), new("deconstructor"), new("medicalfabricator"),
+        new("railgunammocontainer"), new("ammoboxcontainer"), new("depthchargeloader"), new("turret"),
+        DivingSuitContainerTag, OxygenRefillerTag, BatteryChargerTag
+    };
+
+    private static readonly string[] ExcludedIdentifierParts =
+    {
+        "fabricator", "deconstructor", "reactor", "junction", "divingsuit", "oxygentankshelf", "chargingdock", "battery"
     };
 
     public static bool IsSafeToRemoveSuit(Character bot)
     {
         var hull = bot.CurrentHull;
-        if (hull == null) return false;
-        if (hull.Submarine == null) return false;
-        if (bot.InPressure) return false;
-        if (hull.WaterPercentage > 40f) return false;
-        if (hull.OxygenPercentage < 25f) return false;
-        return true;
+        return hull?.Submarine != null &&
+               !bot.InPressure &&
+               hull.WaterPercentage <= 40f &&
+               hull.OxygenPercentage >= 25f;
     }
 
-    public static ItemContainer? FindOxygenTankContainer(Character bot, Item tank, Submarine? sub)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
+    // ------------------------------------------------------------------
+    // FINDING A CONTAINER
+    // ------------------------------------------------------------------
 
+    /// <summary>
+    /// The container with the highest preference that has room for the item. Of similar ones, the closest wins:
+    /// one point of preference makes up for one unit of distance.
+    /// </summary>
+    /// <param name="getPreference">The preference for a container, or null if the item doesn't belong there</param>
+    private static ItemContainer? FindBestContainer(Character bot, Item itemToStore, Submarine sub, Func<ItemContainer, float?> getPreference)
+    {
         ItemContainer? best = null;
         float bestScore = float.MinValue;
 
         foreach (var item in Item.ItemList)
         {
             if (item == null || item.Removed || item.Submarine != sub) continue;
-            var ic = item.GetComponent<ItemContainer>();
-            if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
-            if (!ic.CanBeContained(tank)) continue;
+            if (item.GetComponent<ItemContainer>() is not { } container || !HasRoomFor(container, itemToStore)) continue;
             if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
+            if (getPreference(container) is not { } preference) continue;
 
-            bool isRefiller = item.HasTag(OxygenRefillerTag) && tank.HasTag(RefillableTag);
-            bool isTankShelf = item.HasTag(OxygenContainerTag);
-            bool isLocker = item.HasTag(SuppliesContainerTag) || item.HasTag(LockerTag) || item.HasTag(ContainerTag);
-            if (!isRefiller && !isTankShelf && !isLocker) continue;
-            if (item.HasTag(DivingSuitContainerTag)) continue; // Prefer dedicated shelves over empty suit slots
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = (isRefiller ? 100000f : isTankShelf ? 5000f : 0f) - dist;
+            float score = preference - Vector2.Distance(bot.WorldPosition, item.WorldPosition);
             if (score > bestScore)
             {
                 bestScore = score;
-                best = ic;
-            }
-        }
-
-        return best ?? FindGeneralStorageContainer(bot, tank, sub);
-    }
-
-    public static ItemContainer? FindBatteryContainer(Character bot, Item battery, Submarine? sub)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
-        ItemContainer? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || item.Submarine != sub) continue;
-            var ic = item.GetComponent<ItemContainer>();
-            if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
-            if (!ic.CanBeContained(battery)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-
-            bool isCharger = item.HasTag(BatteryChargerTag);
-            bool isStorage = item.HasTag(SuppliesContainerTag) || item.HasTag(LockerTag) || item.HasTag(ContainerTag);
-            if (!isCharger && !isStorage) continue;
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = (isCharger ? 100000f : 0f) - dist;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = ic;
-            }
-        }
-
-        return best ?? FindGeneralStorageContainer(bot, battery, sub);
-    }
-
-    public static ItemContainer? FindScooterContainer(Character bot, Item scooter, Submarine? sub)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
-        // First check containers that already hold diving gear or scooters
-        ItemContainer? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (IsExcludedContainer(item)) continue;
-
-            var ic = item.GetComponent<ItemContainer>();
-            if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
-            if (!ic.CanBeContained(scooter)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-
-            bool isPreferred = item.IsContainerPreferred(ic, out _, out _, requireConditionRestriction: false) ||
-                               scooter.IsContainerPreferred(ic, out _, out _, requireConditionRestriction: false);
-            bool hasDivingGear = ic.Inventory.GetAllItems(false).Any(i => i != null && (i.HasTag(DivingTag) || i.HasTag(ScooterTag)));
-            bool isDivingCabinet = item.Prefab.Identifier == "mediumwindowedsteelcabinet" || item.Prefab.Identifier == "suppliescabinet";
-            bool isGeneral = GeneralStorageTags.Any(t => item.HasTag(new Identifier(t)));
-            if (!isGeneral) continue;
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            float score = (isPreferred ? 4000f : 0f) + (hasDivingGear ? 2000f : 0f) + (isDivingCabinet ? 1000f : 0f) - dist;
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = ic;
-            }
-        }
-
-        return best ?? FindGeneralStorageContainer(bot, scooter, sub);
-    }
-
-    public static ItemContainer? FindLootContainer(Character bot, Item lootItem, Submarine? sub)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
-        // First ask Barotrauma's built-in container finder!
-        try
-        {
-            if (bot.AIController is HumanAIController humanAI &&
-                humanAI.FindSuitableContainer(lootItem, out var suitableItem) &&
-                suitableItem != null)
-            {
-                var vanillaContainer = suitableItem.GetComponent<ItemContainer>();
-                if (vanillaContainer != null && !vanillaContainer.Locked && !vanillaContainer.IsFull &&
-                    vanillaContainer.Item.Submarine == sub && !IsExcludedContainer(vanillaContainer.Item) &&
-                    vanillaContainer.CanBeContained(lootItem))
-                {
-                    return vanillaContainer;
-                }
-            }
-        }
-        catch
-        {
-            // Fall through to manual search
-        }
-
-        return FindGeneralStorageContainer(bot, lootItem, sub);
-    }
-
-    public static ItemContainer? FindGeneralStorageContainer(Character bot, Item itemToStore, Submarine? sub, bool nearest = false)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
-        ItemContainer? best = null;
-        float bestScore = float.MinValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (IsExcludedContainer(item)) continue;
-
-            var ic = item.GetComponent<ItemContainer>();
-            if (ic == null || ic.Locked || ic.Inventory == null || ic.IsFull) continue;
-            if (!ic.CanBeContained(itemToStore)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-
-            bool isGeneral = GeneralStorageTags.Any(t => item.HasTag(new Identifier(t)));
-            if (!isGeneral) continue;
-
-            bool isMed = item.HasTag(MedContainerTag);
-            bool isMedItem = itemToStore.HasTag(MedicalTag) || itemToStore.HasTag(BloodPackTag);
-            bool sameItemInside = ic.Inventory.GetAllItems(false).Any(i => i != null && i.Prefab.Identifier == itemToStore.Prefab.Identifier);
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-
-            float score = (sameItemInside ? 3000f : 0f) + (isMed && isMedItem ? 2500f : 0f) - dist;
-            if (item.HasTag(LockerTag) || item.HasTag(ContainerTag)) score += 500f;
-            if (nearest) score = -dist;
-
-            if (score > bestScore)
-            {
-                bestScore = score;
-                best = ic;
+                best = container;
             }
         }
 
         return best;
     }
 
-    private static bool IsExcludedContainer(Item containerItem)
+    public static bool HasRoomFor(ItemContainer container, Item item) =>
+        !container.Locked && container.Inventory != null && !container.IsFull && container.CanBeContained(item);
+
+    /// <summary>
+    /// Preferably a refiller, otherwise a tank shelf, otherwise a locker.
+    /// </summary>
+    public static ItemContainer? FindOxygenTankContainer(Character bot, Item tank, Submarine sub)
     {
-        // Never "store" things in a bag or belt someone is carrying
-        if (containerItem.GetRootInventoryOwner() is Character) return true;
-        if (ExcludedContainerTags.Any(t => containerItem.HasTag(new Identifier(t)))) return true;
-        var id = containerItem.Prefab.Identifier.Value;
-        if (id.Contains("fabricator") || id.Contains("deconstructor") || id.Contains("reactor") ||
-            id.Contains("junction") || id.Contains("divingsuit") || id.Contains("oxygentankshelf") ||
-            id.Contains("chargingdock") || id.Contains("battery"))
+        return FindBestContainer(bot, tank, sub, container =>
         {
-            return true;
-        }
-        return false;
+            var item = container.Item;
+            if (item.HasTag(DivingSuitContainerTag)) return null; // Prefer dedicated shelves over empty suit slots
+            if (item.HasTag(OxygenRefillerTag) && tank.HasTag(RefillableTag)) return 100000f;
+            if (item.HasTag(OxygenContainerTag)) return 5000f;
+            return IsLocker(item) ? 0f : null;
+        }) ?? FindGeneralStorageContainer(bot, tank, sub);
     }
 
+    /// <summary>
+    /// Preferably a charger, otherwise a locker.
+    /// </summary>
+    public static ItemContainer? FindBatteryContainer(Character bot, Item battery, Submarine sub)
+    {
+        return FindBestContainer(bot, battery, sub, container =>
+        {
+            if (container.Item.HasTag(BatteryChargerTag)) return 100000f;
+            return IsLocker(container.Item) ? 0f : null;
+        }) ?? FindGeneralStorageContainer(bot, battery, sub);
+    }
+
+    /// <summary>
+    /// Preferably where the game wants scooters, or with other diving gear.
+    /// </summary>
+    public static ItemContainer? FindScooterContainer(Character bot, Item scooter, Submarine sub)
+    {
+        return FindBestContainer(bot, scooter, sub, container =>
+        {
+            var item = container.Item;
+            if (!IsGeneralStorage(item)) return null;
+
+            bool isPreferred = item.IsContainerPreferred(container, out _, out _, requireConditionRestriction: false) ||
+                               scooter.IsContainerPreferred(container, out _, out _, requireConditionRestriction: false);
+            bool hasDivingGear = Contains(container, i => i.HasTag(DivingTag) || i.HasTag(ScooterTag));
+            bool isDivingCabinet = item.Prefab.Identifier == "mediumwindowedsteelcabinet" || item.Prefab.Identifier == "suppliescabinet";
+
+            return (isPreferred ? 4000f : 0f) + (hasDivingGear ? 2000f : 0f) + (isDivingCabinet ? 1000f : 0f);
+        });
+    }
+
+    /// <summary>
+    /// The container the game itself would choose, otherwise any general storage.
+    /// </summary>
+    public static ItemContainer? FindLootContainer(Character bot, Item lootItem, Submarine sub)
+    {
+        return FindVanillaContainer(bot, lootItem, sub) ?? FindGeneralStorageContainer(bot, lootItem, sub);
+    }
+
+    private static ItemContainer? FindVanillaContainer(Character bot, Item lootItem, Submarine sub)
+    {
+        try
+        {
+            if (bot.AIController is not HumanAIController humanAI || !humanAI.FindSuitableContainer(lootItem, out var suitableItem)) return null;
+
+            var container = suitableItem?.GetComponent<ItemContainer>();
+            bool usable = container != null && container.Item.Submarine == sub &&
+                          HasRoomFor(container, lootItem) && !IsExcludedContainer(container.Item);
+            return usable ? container : null;
+        }
+        catch
+        {
+            // Fall back to the manual search
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Preferably with items of the same kind. With "nearest", simply the closest one.
+    /// </summary>
+    public static ItemContainer? FindGeneralStorageContainer(Character bot, Item itemToStore, Submarine sub, bool nearest = false)
+    {
+        bool isMedicalItem = itemToStore.HasTag(MedicalTag) || itemToStore.HasTag(BloodPackTag);
+
+        return FindBestContainer(bot, itemToStore, sub, container =>
+        {
+            var item = container.Item;
+            if (!IsGeneralStorage(item)) return null;
+            if (nearest) return 0f;
+
+            bool hasSameItem = Contains(container, i => i.Prefab.Identifier == itemToStore.Prefab.Identifier);
+            bool isMedicalMatch = isMedicalItem && item.HasTag(MedContainerTag);
+            bool isOrdinaryStorage = item.HasTag(LockerTag) || item.HasTag(ContainerTag);
+
+            return (hasSameItem ? 3000f : 0f) + (isMedicalMatch ? 2500f : 0f) + (isOrdinaryStorage ? 500f : 0f);
+        });
+    }
+
+    private static bool Contains(ItemContainer container, Func<Item, bool> predicate) =>
+        container.Inventory.GetAllItems(checkForDuplicates: false).Any(i => i != null && predicate(i));
+
+    private static bool IsLocker(Item item) =>
+        item.HasTag(SuppliesContainerTag) || item.HasTag(LockerTag) || item.HasTag(ContainerTag);
+
+    private static bool IsGeneralStorage(Item item) =>
+        GeneralStorageTags.Any(tag => item.HasTag(tag)) && !IsExcludedContainer(item);
+
+    private static bool IsExcludedContainer(Item item)
+    {
+        // Never "store" things in a bag or belt someone is carrying
+        if (item.GetRootInventoryOwner() is Character) return true;
+        if (ExcludedContainerTags.Any(tag => item.HasTag(tag))) return true;
+        return ExcludedIdentifierParts.Any(part => item.Prefab.Identifier.Value.Contains(part));
+    }
+
+    // ------------------------------------------------------------------
+    // USING A CONTAINER
+    // ------------------------------------------------------------------
     public static StorageLocation GetStorageLocation(ItemContainer container)
     {
         var item = container.Item;
-        var containerName = !string.IsNullOrWhiteSpace(item.Name) ? item.Name : item.Prefab.Identifier.ToString();
-        var roomName = "";
-        if (item.CurrentHull != null)
-        {
-            var displayName = item.CurrentHull.DisplayName?.Value;
-            roomName = !string.IsNullOrWhiteSpace(displayName)
-                ? displayName
-                : item.CurrentHull.RoomName ?? "";
-        }
-        return new StorageLocation(containerName, roomName);
+        var containerName = string.IsNullOrWhiteSpace(item.Name) ? item.Prefab.Identifier.ToString() : item.Name;
+        return new StorageLocation(containerName, GetRoomName(item.CurrentHull));
+    }
+
+    private static string GetRoomName(Hull? hull)
+    {
+        var displayName = hull?.DisplayName?.Value;
+        return string.IsNullOrWhiteSpace(displayName) ? hull?.RoomName ?? "" : displayName;
     }
 
     public static bool TryTransferItemToContainer(Character bot, Item item, ItemContainer container)
     {
-        if (item == null || item.Removed || container?.Inventory == null || container.Locked) return false;
-        if (!container.CanBeContained(item)) return false;
+        if (item.Removed || container.Inventory == null || container.Locked || !container.CanBeContained(item)) return false;
 
         // Takes the item out of the previous inventory by itself, and only if it fits. Don't remove it beforehand:
         // in multiplayer the other players would not be told that it left that inventory.

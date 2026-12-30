@@ -37,7 +37,7 @@ public static class ModSettingsLauncher
         }
         catch (Exception ex)
         {
-            Plugin.DebugConsole.NewMessage($"[LootNearbyMonsters] Could not open Mod Settings tab ({ex.Message}). Open Settings -> Mods -> Mod settings.", Color.Orange);
+            Plugin.Log($"Could not open Mod Settings tab ({ex.Message}). Open Settings -> Mods -> Mod settings.", Color.Orange);
         }
     }
 }

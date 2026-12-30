@@ -67,7 +67,7 @@ public static class AirlockDoorPatch
             if (second?.LinkedGap == null || second == first) continue;
 
             // Wrecks are flooded already
-            bool isWreck = second.Item.Submarine?.Info?.IsWreck == true;
+            bool isWreck = SubmarineHelper.IsWreck(second.Item.Submarine);
             if (first != null && !isWreck && GetAirlock(first, second) is { } airlock)
             {
                 var (blockFirst, blockSecond) = AirlockRules.GetBlockedDoors(

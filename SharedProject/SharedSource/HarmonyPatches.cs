@@ -15,7 +15,7 @@ public static class HarmonyPatches
         var character = __instance.character;
         var mainSub = Submarine.MainSub;
         if (character.Removed || character.IsLowInOxygen || !character.IsProtectedFromPressure || mainSub == null ||
-            MonsterLootHelper.IsInsideFriendlySub(character, mainSub))
+            SubmarineHelper.IsInsideFriendlySub(character, mainSub))
         {
             return;
         }

@@ -1,13 +1,28 @@
+using System.Linq;
 using Barotrauma;
 using Microsoft.Xna.Framework;
 
 namespace LootNearbyMonsters;
 
+/// <summary>
+/// Decides when the bot has to give up looting and go home.
+/// </summary>
 public static class SafetyMonitor
 {
-    public sealed record DangerReport(bool InDanger, string Reason, bool IsUrgentAttack, Character? Threat = null);
+    public sealed record DangerReport(string Reason, bool IsUrgentAttack, Character? Threat = null);
 
-    public static DangerReport CheckForDanger(
+    private const double RecentAttackSeconds = 4.0;
+    private const float MinHealthLossFromAttack = 2.5f;
+    private const float MaxBleeding = 5f;
+    private const float MinSuitConditionInPressure = 10f;
+    private const float MinSuitConditionPercent = 15f;
+    private const float SwapTankBelowPercent = 20f;
+    private const float MinBotOxygen = 65f;
+
+    /// <summary>
+    /// The most important danger, or null if the bot is safe.
+    /// </summary>
+    public static DangerReport? CheckForDanger(
         Character bot,
         Item? equippedSuit,
         float lastHealth,
@@ -15,98 +30,103 @@ public static class SafetyMonitor
         double recentAttackTime,
         bool isOutside)
     {
-        var cfg = ModConfig.Instance;
+        var danger = CheckAttack(bot, lastHealth, recentAttacker, recentAttackTime) ?? CheckInjuries(bot);
+        if (danger != null || !isOutside) return danger;
 
-        // 1. Recent hostile attack (from Harmony postfix on HumanAIController.OnAttacked or LastDamageTime)
-        var now = Timing.TotalTime;
-        if (recentAttacker != null && !recentAttacker.Removed && (now - recentAttackTime) < 4.0)
+        return CheckPressure(bot, equippedSuit) ?? CheckOxygen(bot, equippedSuit) ?? CheckNearbyMonsters(bot);
+    }
+
+    private static DangerReport? CheckAttack(Character bot, float lastHealth, Character? recentAttacker, double recentAttackTime)
+    {
+        // Reported by the Harmony postfix on HumanAIController.OnAttacked
+        if (recentAttacker is { Removed: false } && Timing.TotalTime - recentAttackTime < RecentAttackSeconds)
         {
-            var name = MonsterLootHelper.GetMonsterDisplayName(recentAttacker);
-            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true, Threat: recentAttacker);
+            return AttackedBy(recentAttacker);
         }
 
-        if (bot.Health < lastHealth - 2.5f && bot.LastAttacker != null && !bot.LastAttacker.Removed && bot.LastAttacker != bot)
+        bool lostHealth = bot.Health < lastHealth - MinHealthLossFromAttack;
+        if (lostHealth && bot.LastAttacker is { Removed: false } attacker && attacker != bot)
         {
-            var name = MonsterLootHelper.GetMonsterDisplayName(bot.LastAttacker);
-            return new DangerReport(true, $"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true, Threat: bot.LastAttacker);
+            return AttackedBy(attacker);
         }
 
-        // 2. Significant health loss / bleeding
-        if (bot.HealthPercentage < cfg.RetreatHealthThresholdPercent)
+        return null;
+    }
+
+    private static DangerReport AttackedBy(Character attacker)
+    {
+        var name = MonsterLootHelper.GetMonsterDisplayName(attacker);
+        return new DangerReport($"Attacked by {name}! Retreating to sub!", IsUrgentAttack: true, attacker);
+    }
+
+    private static DangerReport? CheckInjuries(Character bot)
+    {
+        if (bot.HealthPercentage < ModConfig.Instance.RetreatHealthThresholdPercent)
         {
-            return new DangerReport(true, $"Injured ({bot.HealthPercentage:0}% HP) - retreating to sub!", IsUrgentAttack: true);
+            return new DangerReport($"Injured ({bot.HealthPercentage:0}% HP) - retreating to sub!", IsUrgentAttack: true);
+        }
+        if (bot.Bleeding > MaxBleeding)
+        {
+            return new DangerReport("Bleeding badly - retreating to sub!", IsUrgentAttack: true);
+        }
+        return null;
+    }
+
+    private static DangerReport? CheckPressure(Character bot, Item? suit)
+    {
+        if (bot.InPressure && (suit == null || suit.Condition <= MinSuitConditionInPressure))
+        {
+            return new DangerReport("Pressure danger - retreating to sub!", IsUrgentAttack: true);
+        }
+        if (suit != null && suit.ConditionPercentage < MinSuitConditionPercent)
+        {
+            return new DangerReport($"Diving suit damaged ({suit.ConditionPercentage:0}%) - retreating!", IsUrgentAttack: true);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Also swaps to a spare tank when the one in the suit is almost empty, so that the bot can stay out longer.
+    /// </summary>
+    private static DangerReport? CheckOxygen(Character bot, Item? suit)
+    {
+        if (suit == null) return null;
+
+        float tankPercent = EquipmentHelper.GetOxygenTankInSuit(suit)?.ConditionPercentage ?? 0f;
+        if (tankPercent < SwapTankBelowPercent && EquipmentHelper.TryAutoSwapOxygenTank(bot, suit))
+        {
+            BotStatusTracker.Speak(bot, "Swapped to a spare oxygen tank.");
         }
 
-        if (bot.Bleeding > 5f)
+        float bestTankPercent = EquipmentHelper.GetBestAvailableOxygenPercent(bot, suit);
+        if (bot.Oxygen < MinBotOxygen || bestTankPercent < ModConfig.Instance.LowOxygenThresholdPercent)
         {
-            return new DangerReport(true, "Bleeding badly - retreating to sub!", IsUrgentAttack: true);
+            return new DangerReport($"Low on oxygen ({bestTankPercent:0}%) - coming back!", IsUrgentAttack: false);
         }
+        return null;
+    }
 
-        // 3. Pressure danger / damaged diving suit while outside
-        if (isOutside)
-        {
-            if (bot.InPressure && (equippedSuit == null || equippedSuit.Condition <= 10f))
-            {
-                return new DangerReport(true, "Pressure danger - retreating to sub!", IsUrgentAttack: true);
-            }
+    private static DangerReport? CheckNearbyMonsters(Character bot)
+    {
+        var closest = Character.CharacterList
+            .Where(c => IsThreat(c, bot))
+            .MinBy(c => Vector2.Distance(bot.WorldPosition, c.WorldPosition));
+        if (closest == null) return null;
 
-            if (equippedSuit != null && equippedSuit.ConditionPercentage < 15f)
-            {
-                return new DangerReport(true, $"Diving suit damaged ({equippedSuit.ConditionPercentage:0}%) - retreating!", IsUrgentAttack: true);
-            }
-        }
+        float distance = Vector2.Distance(bot.WorldPosition, closest.WorldPosition);
+        if (distance > ModConfig.Instance.ThreatDetectionRangeDisplayUnits) return null;
 
-        // 4. Low oxygen check (auto-swap spare tank if possible before retreating!)
-        if (isOutside && equippedSuit != null)
-        {
-            var currentTank = EquipmentHelper.GetOxygenTankInSuit(equippedSuit);
-            float currentTankPct = currentTank?.ConditionPercentage ?? 0f;
+        var name = MonsterLootHelper.GetMonsterDisplayName(closest);
+        float meters = SubmarineHelper.DisplayToMeters(distance);
+        return new DangerReport($"Hostile {name} nearby ({meters:0}m) - retreating to sub!", IsUrgentAttack: true, closest);
+    }
 
-            if (currentTankPct < 20f)
-            {
-                if (EquipmentHelper.TryAutoSwapOxygenTank(bot, equippedSuit))
-                {
-                    BotStatusTracker.ForceSpeak(bot, "Swapped to a spare oxygen tank.");
-                }
-            }
-
-            float bestO2 = EquipmentHelper.GetBestAvailableOxygenPercent(bot, equippedSuit);
-            if (bot.Oxygen < 65f || bestO2 < cfg.LowOxygenThresholdPercent)
-            {
-                return new DangerReport(true, $"Low on oxygen ({bestO2:0}%) - coming back!", IsUrgentAttack: false);
-            }
-        }
-
-        // 5. Nearby live hostile monster threat
-        if (isOutside)
-        {
-            float threatDisplayDist = cfg.ThreatDetectionRangeDisplayUnits;
-            Character? closestThreat = null;
-            float closestDist = float.MaxValue;
-
-            foreach (var c in Character.CharacterList)
-            {
-                if (c == null || c.Removed || c.IsDead || c == bot) continue;
-                if (c.IsOnPlayerTeam || c.IsPet || c.IsIncapacitated || c.Stun > 2f) continue;
-                if (HumanAIController.IsFriendly(bot, c)) continue;
-                if (c.IsHuman && !c.IsHostileToPlayerTeam && !c.IsHusk) continue;
-
-                float dist = Vector2.Distance(bot.WorldPosition, c.WorldPosition);
-                if (dist <= threatDisplayDist && dist < closestDist)
-                {
-                    closestDist = dist;
-                    closestThreat = c;
-                }
-            }
-
-            if (closestThreat != null)
-            {
-                float distMeters = MonsterLootHelper.DisplayToMeters(closestDist);
-                var name = MonsterLootHelper.GetMonsterDisplayName(closestThreat);
-                return new DangerReport(true, $"Hostile {name} nearby ({distMeters:0}m) - retreating to sub!", IsUrgentAttack: true, Threat: closestThreat);
-            }
-        }
-
-        return new DangerReport(false, string.Empty, false);
+    private static bool IsThreat(Character? character, Character bot)
+    {
+        if (character == null || character.Removed || character.IsDead || character == bot) return false;
+        if (character.IsOnPlayerTeam || character.IsPet || character.IsIncapacitated || character.Stun > 2f) return false;
+        if (HumanAIController.IsFriendly(bot, character)) return false;
+        // Other humans are only a threat if they are hostile or turned into husks
+        return !character.IsHuman || character.IsHostileToPlayerTeam || character.IsHusk;
     }
 }
