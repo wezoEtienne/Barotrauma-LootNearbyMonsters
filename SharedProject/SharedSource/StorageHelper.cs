@@ -51,36 +51,6 @@ public static class StorageHelper
         return true;
     }
 
-    public static ItemContainer? FindDivingSuitLocker(Character bot, Item suit, Submarine? sub)
-    {
-        sub ??= Submarine.MainSub;
-        if (sub == null) return null;
-
-        ItemContainer? best = null;
-        float bestDist = float.MaxValue;
-
-        foreach (var item in Item.ItemList)
-        {
-            if (item == null || item.Removed || item.Submarine != sub) continue;
-            if (!item.HasTag(DivingSuitContainerTag)) continue;
-
-            var ic = item.GetComponent<ItemContainer>();
-            if (ic == null || ic.Locked || ic.Inventory == null) continue;
-            if (!ic.CanBeContained(suit)) continue;
-            if (MonsterLootHelper.IsItemIgnored(item, bot)) continue;
-            if (ic.IsFull) continue;
-
-            float dist = Vector2.Distance(bot.WorldPosition, item.WorldPosition);
-            if (dist < bestDist)
-            {
-                bestDist = dist;
-                best = ic;
-            }
-        }
-
-        return best;
-    }
-
     public static ItemContainer? FindOxygenTankContainer(Character bot, Item tank, Submarine? sub)
     {
         sub ??= Submarine.MainSub;

@@ -71,7 +71,7 @@ public static class BotStatusTracker
             entry.CompletedAtTime = -1;
         }
 
-        if (speak || stateChanged)
+        if (speak)
         {
             TrySpeak(bot, entry, statusText, urgent || stateChanged || (textChanged && state == BotLootState.Retreating),
                 always: state == BotLootState.Completed && stateChanged);

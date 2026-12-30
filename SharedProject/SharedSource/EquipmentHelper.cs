@@ -340,6 +340,20 @@ public static class EquipmentHelper
         return list;
     }
 
+    /// <summary>
+    /// The spares to put away. Between two trips the best one stays with the bot if it's still good enough to take along.
+    /// The most used ones come first, so that they get the free refiller and charger slots.
+    /// </summary>
+    public static List<Item> GetSparesToStore(List<Item> spares, bool goingBackOut, float minConditionPercentToKeep)
+    {
+        var sorted = spares.OrderBy(i => i.ConditionPercentage).ToList();
+        if (goingBackOut && sorted.Count > 0 && sorted[^1].ConditionPercentage >= minConditionPercentToKeep)
+        {
+            sorted.RemoveAt(sorted.Count - 1);
+        }
+        return sorted;
+    }
+
     public static Item? FindBestBattery(Character bot, float minConditionPercent, ISet<Item>? exclude = null)
     {
         Item? best = null;
